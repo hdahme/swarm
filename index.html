@@ -1,0 +1,1336 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Swarm · Local workspace</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f7f7f5;
+        color: #202424;
+        font:
+          14px -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        --line: #dedfdb;
+        --green: #16735b;
+        --ink: #242a2a;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        border: 1px solid var(--line);
+        background: white;
+        border-radius: 8px;
+        padding: 10px 13px;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button:hover {
+        filter: brightness(0.96);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button:focus-visible,
+      select:focus-visible {
+        outline: 3px solid #987aea;
+      }
+      .dark {
+        color: white;
+        background: var(--ink);
+        border-color: var(--ink);
+      }
+      .row,
+      header,
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .spread {
+        justify-content: space-between;
+      }
+      header {
+        height: 68px;
+        padding: 0 3.2vw;
+        background: white;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        font-size: 23px;
+        font-weight: 680;
+        letter-spacing: -1px;
+        gap: 9px;
+      }
+      .pipe {
+        height: 21px;
+        border-left: 1px solid var(--line);
+        margin: 0 8px;
+      }
+      .muted,
+      small {
+        color: #656c6c;
+      }
+      small {
+        font-size: 12px;
+      }
+      main {
+        padding: 30px 3.2vw;
+        max-width: 1900px;
+        margin: auto;
+      }
+      h1 {
+        font-size: clamp(22px, 2vw, 32px);
+        letter-spacing: -0.85px;
+        font-weight: 590;
+        line-height: 1.22;
+        margin: 12px 0 20px;
+        overflow-wrap: anywhere;
+      }
+      h2 {
+        font-size: 20px;
+        letter-spacing: -0.45px;
+        margin: 10px 0;
+      }
+      h3 {
+        font-size: 14px;
+        margin: 0;
+      }
+      .tag,
+      .eyebrow,
+      time,
+      .num {
+        font:
+          11px ui-monospace,
+          Menlo,
+          monospace;
+        letter-spacing: 0.55px;
+      }
+      .eyebrow {
+        color: #727878;
+        text-transform: uppercase;
+      }
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: #eeedf7;
+        color: #6347b5;
+        border-radius: 6px;
+        padding: 6px 9px;
+      }
+      .tag.done,
+      .tag.complete {
+        color: var(--green);
+        background: #e0f3e9;
+      }
+      .tag.failed {
+        background: #ffe5e2;
+        color: #a13a22;
+      }
+      .dot {
+        height: 7px;
+        width: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        display: inline-block;
+      }
+      .green {
+        color: var(--green);
+      }
+      #history {
+        max-width: 28vw;
+        border: 0;
+        background: #f4f5f2;
+        font-size: 13px;
+      }
+      .panel {
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(300px, 26%);
+        gap: 18px;
+      }
+      .bar {
+        height: 53px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 19px;
+      }
+      .graph {
+        overflow: auto;
+        position: relative;
+        background:
+          radial-gradient(#dfdfd9 0.85px, transparent 1px) 0 0/16px 16px,
+          #fbfbfa;
+      }
+      .canvas {
+        position: relative;
+        margin: auto;
+      }
+      .node {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        width: 148px;
+        padding: 12px;
+        text-align: left;
+        box-shadow: 0 2px 4px #15252f0a;
+        border-radius: 11px;
+        min-height: 78px;
+      }
+      .node b {
+        display: block;
+        font-size: 13px;
+        letter-spacing: -0.15px;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        margin: 9px 0;
+      }
+      .node.selected {
+        border-color: #7354c4;
+        box-shadow: 0 0 0 3px #8255e324;
+      }
+      .node.selected .num {
+        color: #6545ba;
+      }
+      .num {
+        color: #7d8181;
+      }
+      .node.done .status {
+        color: var(--green);
+      }
+      .node.running,
+      .node.ready {
+        border-color: #9569df;
+      }
+      .node.failed .status {
+        color: #be472d;
+      }
+      .node.running .dot {
+        animation: pulse 1s infinite alternate;
+      }
+      @keyframes pulse {
+        to {
+          opacity: 0.2;
+        }
+      }
+      .status {
+        font-size: 11px;
+        color: #656a6d;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .running .status,
+      .ready .status {
+        color: #7242c8;
+      }
+      .foot {
+        padding: 14px 19px;
+        border-top: 1px solid var(--line);
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      #detail {
+        padding: 20px;
+        overflow: auto;
+        max-height: 590px;
+        min-height: 425px;
+      }
+      .copy {
+        white-space: pre-wrap;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+        font-size: 14px;
+      }
+      .section {
+        border-top: 1px solid var(--line);
+        padding-top: 16px;
+        margin-top: 18px;
+      }
+      .feed {
+        margin-top: 18px;
+      }
+      .event {
+        display: grid;
+        grid-template-columns: 95px minmax(130px, 1fr) 1.8fr;
+        align-items: center;
+        padding: 12px 20px;
+        border-bottom: 1px solid #eee;
+        gap: 12px;
+        font-size: 13px;
+      }
+      .event:last-child {
+        border: 0;
+      }
+      time {
+        color: #777;
+      }
+      #events {
+        max-height: 240px;
+        overflow: auto;
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 10px;
+      }
+      .links button,
+      .tiny {
+        font-size: 12px;
+        padding: 6px 9px;
+      }
+      .progress {
+        height: 5px;
+        width: 90px;
+        background: #e8e8e5;
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .progress div {
+        height: 100%;
+        background: #28846d;
+        transition: width 0.4s;
+      }
+      dialog {
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 25px;
+        width: min(790px, 94vw);
+        max-height: 92vh;
+        color: inherit;
+      }
+      dialog::backdrop {
+        background: #17202066;
+        backdrop-filter: blur(3px);
+      }
+      label {
+        display: block;
+        font-weight: 560;
+        margin: 14px 0 6px;
+      }
+      textarea,
+      input {
+        width: 100%;
+        line-height: 1.45;
+        font-weight: 400;
+      }
+      textarea {
+        resize: vertical;
+      }
+      #spec {
+        font:
+          12px/1.5 ui-monospace,
+          Menlo,
+          monospace;
+        background: #f8f9f7;
+      }
+      #editor {
+        margin-top: 12px;
+      }
+      .edit {
+        display: grid;
+        grid-template-columns: 1fr 1fr 110px;
+        padding: 6px 0;
+        align-items: center;
+        font-size: 13px;
+        gap: 8px;
+      }
+      .edit summary {
+        margin: 2px;
+        font-weight: 550;
+      }
+      .edit select {
+        padding: 5px;
+      }
+      .edit span {
+        overflow-wrap: anywhere;
+      }
+      .notice {
+        padding: 12px 14px;
+        border-radius: 8px;
+        background: #f2effb;
+        color: #564484;
+        line-height: 1.5;
+        font-size: 13px;
+      }
+      #warn {
+        color: #a13a22;
+      }
+      summary {
+        cursor: pointer;
+        font-size: 13px;
+        margin: 14px 0;
+      }
+      .sub {
+        font-size: 13px;
+        color: #646a6a;
+      }
+      .actions {
+        flex-wrap: wrap;
+      }
+      .spacer {
+        flex: 1;
+      }
+      #alerts {
+        color: #ac3820;
+        font-size: 13px;
+      }
+      .mobile {
+        display: none;
+      }
+      @media (max-width: 900px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .wide {
+          display: none;
+        }
+        #detail {
+          min-height: 0;
+          max-height: none;
+        }
+        .bar {
+          padding: 0 12px;
+        }
+        main {
+          padding-top: 20px;
+        }
+        .mobile {
+          display: inline;
+        }
+        .event {
+          grid-template-columns: 70px 1fr 1fr;
+          padding: 10px;
+          gap: 7px;
+        }
+        header {
+          gap: 7px;
+        }
+        .brand {
+          font-size: 20px;
+        }
+        .row {
+          gap: 7px;
+        }
+        .progress {
+          width: 50px;
+        }
+        #history {
+          max-width: 24vw;
+        }
+      }
+      .draft-actions {
+        position: sticky;
+        bottom: -25px;
+        z-index: 1;
+        background: white;
+        padding: 12px 0 22px;
+        border-top: 1px solid var(--line);
+        margin-bottom: -22px;
+      }
+      #draft {
+        scroll-padding-bottom: 88px;
+      }
+      #draft #editor .edit {
+        padding: 4px 0;
+      }
+      #draft #editor select {
+        min-width: 106px;
+      }
+      #draft textarea:not(#spec) {
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="row brand">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+          <path
+            d="M5 9 16 4 27 10 27 22 16 28 5 22Z M5 9 27 22M5 22 27 10M16 4V28"
+            stroke="#263330"
+            stroke-width="1.6"
+          />
+          <g fill="#263330">
+            <circle cx="5" cy="9" r="3.2" />
+            <circle cx="5" cy="22" r="3.2" />
+            <circle cx="27" cy="10" r="3.2" />
+            <circle cx="27" cy="22" r="3.2" />
+            <circle cx="16" cy="4" r="3.2" />
+            <circle cx="16" cy="28" r="3.2" />
+          </g>
+          <circle cx="16" cy="16" r="4.5" fill="#9169df" /></svg
+        >Swarm
+      </div>
+      <div class="pipe wide"></div>
+      <small class="row wide"
+        ><i class="dot green"></i><span id="mode">Local workspace</span></small
+      >
+      <div class="spacer"></div>
+      <select id="history" aria-label="Run history"></select
+      ><button class="dark" id="new">＋ New run</button>
+    </header>
+    <main>
+      <div id="alerts"></div>
+      <div class="row spread">
+        <div class="row" id="meta"></div>
+        <div class="row actions" id="actions"></div>
+      </div>
+      <h1 id="title"></h1>
+      <div id="evaluation"></div>
+      <div class="grid">
+        <div class="panel">
+          <div class="bar spread">
+            <h3>Task graph</h3>
+            <div class="row">
+              <small id="count"></small>
+              <div class="progress"><div id="fill"></div></div>
+            </div>
+          </div>
+          <div class="graph" id="graph"></div>
+          <div class="row foot">
+            <span class="status green"><i class="dot"></i>Complete</span
+            ><span class="status" style="color: #7242c8"
+              ><i class="dot"></i>Ready / running</span
+            ><span class="status"><i class="dot"></i>Waiting</span>
+            <div class="spacer"></div>
+            <small id="routes"></small>
+          </div>
+        </div>
+        <aside class="panel">
+          <div class="bar spread">
+            <h3>Inspector</h3>
+            <button class="tiny" id="source">Sources</button>
+          </div>
+          <div id="detail"></div>
+        </aside>
+      </div>
+      <div class="panel feed">
+        <div class="bar spread">
+          <h3>Event log</h3>
+          <small id="ecount"></small>
+        </div>
+        <div id="events"></div>
+      </div>
+    </main>
+    <dialog id="draft">
+      <div class="row spread">
+        <h2>Start with a goal</h2>
+        <button class="tiny" onclick="this.closest('dialog').close()">
+          Close
+        </button>
+      </div>
+      <div class="row actions">
+        <select id="kind" aria-label="Template"></select
+        ><button id="plan">Plan with Codex</button><small id="planhint"></small>
+      </div>
+      <label for="goal">What outcome do you want?</label
+      ><textarea
+        rows="2"
+        id="goal"
+        placeholder="Describe an outcome. Leave the method open, or specify constraints and what success looks like."
+        maxlength="500"
+      ></textarea>
+      <label for="project">Project name · editable</label>
+      <input id="project" maxlength="64" placeholder="my-project">
+      <small id="projectPath"></small>
+      <label for="src">Optional context · shared with every role</label
+      ><textarea
+        id="src"
+        rows="4"
+        maxlength="40000"
+        placeholder="Paste source material, code, notes or constraints. Do not include secrets."
+      ></textarea>
+      <div class="row">
+        <input
+          type="file"
+          style="font-size: 12px"
+          id="attachments"
+          multiple
+        /><small>Attach text files · 40k characters total</small>
+      </div>
+      <div class="row spread">
+        <label>Roles and dependencies</label
+        ><select id="all" aria-label="Assign all workers"></select>
+      </div>
+      <div id="editor"></div>
+      <details id="raw">
+        <summary>Edit graph JSON · add, remove or rewire roles</summary>
+        <textarea rows="10" id="spec"></textarea
+        ><button id="apply">Apply JSON</button>
+      </details>
+      <label for="rounds">Independent review &amp; repair</label>
+      <div class="row">
+        <select id="rounds">
+          <option value="-1">Off</option>
+          <option value="0">Review only</option>
+          <option value="1">Up to 1 repair</option>
+          <option value="2">Up to 2 repairs</option>
+          <option value="3">Up to 3 repairs</option>
+        </select>
+        <select id="reviewer" aria-label="Reviewer"></select>
+      </div>
+      <div id="contract" hidden>
+        <label for="criteria">What must the finished work demonstrate?</label>
+        <textarea id="criteria" rows="3" maxlength="2000"></textarea>
+        <label for="testing">Before each review</label>
+        <select id="testing"><option value="auto">Check files automatically</option>
+          <option value="human">Also require my test results when files pass</option></select>
+        <label for="expected">Optional file checks · null requires a file, a string requires exact text</label>
+        <textarea id="expected" rows="2" placeholder='{"README.md":null,"answer.txt":"42"}'></textarea>
+        <p class="notice">Each repair uses the final worker for an optional investigation and a full revision, followed by a fresh review. Reviewers see the candidate and sources. No generated code runs.</p>
+      </div>
+      <p class="notice" id="usage"></p>
+      <p id="warn"></p>
+      <div class="row spread draft-actions">
+        <button id="demo">Replay fictional demo</button
+        ><button id="start" class="dark">Approve & start</button>
+      </div>
+    </dialog>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        esc = (s) =>
+          String(s ?? "")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;");
+      let cfg,
+        data,
+        id = "",
+        focusId = "",
+        nodes = [],
+        last = "",
+        detailKey = "",
+        busy = false;
+      async function api(op, args = {}) {
+        let resp = await fetch("/api", {
+          method: "POST",
+          headers: {
+            "X-Swarm": "__TOKEN__",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ op, ...args }),
+        });
+        let v = await resp.json();
+        if (!resp.ok) throw Error(v.error);
+        return v;
+      }
+      function btn(label, action) {
+        return (
+          '<button class="tiny" data-act="' +
+          action +
+          '">' +
+          label +
+          "</button>"
+        );
+      }
+      function draw() {
+        const g = $("graph"),
+          ranks = Object.create(null),
+          T = data.tasks;
+        function depth(n) {
+          return (ranks[n.id] ??= n.after.length
+            ? 1 +
+              Math.max(...n.after.map((i) => depth(T.find((x) => x.id === i))))
+            : 0);
+        }
+        T.forEach(depth);
+        const L = 1 + Math.max(...Object.values(ranks)),
+          cols = Array.from({ length: L }, (_, i) =>
+            T.filter((t) => depth(t) == i),
+          );
+        const w = Math.max(g.clientWidth - 1, L * 182),
+          h = Math.max(430, Math.max(...cols.map((c) => c.length)) * 123 + 40),
+          p = {};
+        cols.forEach((c, i) =>
+          c.forEach(
+            (n, j) =>
+              (p[n.id] = [
+                (w * (i + 0.5)) / L,
+                h / 2 + (j - (c.length - 1) / 2) * 125,
+              ]),
+          ),
+        );
+        let paths = "",
+          edges = 0;
+        T.forEach((n) =>
+          n.after.forEach((a) => {
+            let [x, y] = p[a],
+              [u, v] = p[n.id];
+            x += 74;
+            u -= 74;
+            const m = (u + x) / 2;
+            let hot = n.id === focusId || a === focusId;
+            let d =
+              "M" +
+              x +
+              " " +
+              y +
+              " C" +
+              m +
+              " " +
+              y +
+              " " +
+              m +
+              " " +
+              v +
+              " " +
+              u +
+              " " +
+              v;
+            if (depth(n) - ranks[a] > 1) {
+              let q =
+                y > h / 2
+                  ? h - 20 - (ranks[a] % 3) * 7
+                  : 18 + (ranks[a] % 3) * 7;
+              d =
+                "M" +
+                x +
+                " " +
+                y +
+                " C" +
+                (x + 28) +
+                " " +
+                y +
+                " " +
+                (x + 12) +
+                " " +
+                q +
+                " " +
+                (x + 44) +
+                " " +
+                q +
+                " H" +
+                (u - 44) +
+                " C" +
+                (u - 12) +
+                " " +
+                q +
+                " " +
+                (u - 28) +
+                " " +
+                v +
+                " " +
+                u +
+                " " +
+                v;
+            }
+            paths +=
+              '<path d="' +
+              d +
+              '" stroke="' +
+              (hot ? "#8863d4" : "#acb9b4") +
+              '" stroke-width="' +
+              (hot ? 2 : 1.4) +
+              '"/><circle cx="' +
+              (u - 4) +
+              '" cy="' +
+              v +
+              '" r="3" fill="' +
+              (hot ? "#8863d4" : "#acb9b4") +
+              '"/>';
+            edges++;
+          }),
+        );
+        g.innerHTML =
+          '<div class="canvas" style="width:' +
+          w +
+          "px;height:" +
+          h +
+          'px"><svg width="' +
+          w +
+          '" height="' +
+          h +
+          '" fill="none">' +
+          paths +
+          "</svg>" +
+          T.map(
+            (n, i) =>
+              '<button data-node="' +
+              n.id +
+              '" class="node ' +
+              n.state +
+              (focusId === n.id ? " selected" : "") +
+              '" style="left:' +
+              p[n.id][0] +
+              "px;top:" +
+              p[n.id][1] +
+              'px"><div class="num">' +
+              String(i + 1).padStart(2, "0") +
+              " / " +
+              (data.run.mode === "demo" ? "FIXTURE" : n.worker.toUpperCase()) +
+              "</div><b>" +
+              esc(n.role) +
+              '</b><span class="status"><i class="dot"></i>' +
+              n.state +
+              "</span></button>",
+          ).join("") +
+          "</div>";
+        $("routes").textContent = edges + " subscriptions";
+      }
+      function inspect() {
+        if (!data) return;
+        let n = data.tasks.find((t) => t.id === focusId);
+        if (!n) {
+          $("detail").innerHTML =
+            '<h2>Evidence packet</h2><div class="copy">' +
+            esc(data.run.src || "No sources supplied.") +
+            "</div>";
+          return;
+        }
+        let key = [id, n.id, n.state, data.run.state].join("/");
+        if (key === detailKey) return;
+        detailKey = key;
+        $("detail").innerHTML =
+          '<div class="eyebrow">' +
+          esc(n.id) +
+          " · " +
+          (data.run.mode === "demo" ? "scripted demo" : n.worker) +
+          "</div><h2>" +
+          esc(n.role) +
+          '</h2><p class="copy muted">' +
+          esc(n.task) +
+          "</p>" +
+          (n.after.length
+            ? '<div class="eyebrow">Inputs</div><div class="links">' +
+              n.after
+                .map(
+                  (a) =>
+                    '<button data-node="' +
+                    a +
+                    '">' +
+                    esc(data.tasks.find((t) => t.id === a).role) +
+                    "</button>",
+                )
+                .join("") +
+              "</div>"
+            : "") +
+          '<div class="section">' +
+          (n.prompt && data.review && n.id.startsWith("swarm_test_")
+            ? '<label>Test observations · shared with assigned providers</label><textarea rows="6" id="response" placeholder="PASS or FAIL on line one, observations below"></textarea><button class="dark" id="submit">Publish test results</button>'
+            : n.prompt
+            ? '<button id="copy">Copy task & evidence</button><label>Manual response</label><textarea rows="6" id="response"></textarea><button class="dark" id="submit">Publish response</button>'
+            : '<div class="eyebrow">' +
+              (n.state === "failed" ? "Worker error" : "Output") +
+              '</div><p class="copy">' +
+              esc(n.output || "Awaiting output.") +
+              "</p>") +
+          (n.state === "failed" && n.attempt < 3
+            ? btn("Retry worker", "retry")
+            : "") +
+          "</div>";
+        if (n.state === "done") {
+          const panel = $("detail").querySelector(".section");
+          if (n.files.length) {
+            panel.querySelector(".copy").textContent = JSON.parse(
+              n.output,
+            ).summary;
+            const files = JSON.parse(n.output).files;
+            panel.insertAdjacentHTML("beforeend", btn("Save as project", "save_project"));
+            panel.insertAdjacentHTML(
+              "beforeend",
+              n.files
+                .map(
+                  (f) =>
+                    "<details><summary>" +
+                    esc(f) +
+                    '</summary><pre class="copy">' +
+                    esc(files[f]) +
+                    "</pre></details>",
+                )
+                .join(""),
+            );
+          }
+          panel.insertAdjacentHTML(
+            "beforeend",
+            btn(
+              n.files.length
+                ? "Download " + n.files.length + " files (.zip)"
+                : "Download response (.zip)",
+              "download",
+            ),
+          );
+        }
+        if (n.prompt) {
+          if ($("copy")) $("copy").onclick = async () => {
+            await navigator.clipboard.writeText(n.prompt);
+            $("copy").textContent = "Copied";
+          };
+          $("submit").onclick = () =>
+            act("submit", { text: $("response").value });
+        }
+      }
+      function render() {
+        let a = data.run,
+          T = data.tasks,
+          done = T.filter((t) => t.state === "done").length;
+        if (!focusId)
+          focusId = (
+            T.find(
+              (t) =>
+                t.state === "ready" ||
+                t.state === "running" ||
+                t.state === "failed",
+            ) || T.at(-1)
+          ).id;
+        $("history").innerHTML = data.runs
+          .map(
+            (r, i) =>
+              '<option value="' +
+              r.id +
+              '" ' +
+              (r.id === id ? "selected" : "") +
+              ">#" +
+              (data.runs.length - i) +
+              " · " +
+              esc(r.goal.slice(0, 52)) +
+              "</option>",
+          )
+          .join("");
+        $("meta").innerHTML =
+          '<span class="tag ' +
+          a.state +
+          '">' +
+          a.state +
+          '</span><span class="eyebrow">' +
+          (a.mode === "demo" ? "Fictional demo · scripted" : "Custom run") +
+          "</span>";
+        $("actions").innerHTML =
+          (a.state === "complete"
+            ? ""
+            : btn(
+                a.state === "paused" ? "Resume" : "Pause",
+                a.state === "paused" ? "resume" : "pause",
+              )) +
+          btn("Fork graph", "fork") +
+          btn("Export", "export");
+        const saved = data.events.find(e => e.t === "project saved");
+        if (saved || a.project) $("meta").insertAdjacentHTML("beforeend",
+          "<small>" + esc(saved ? "Saved to " + saved.detail : a.project) + "</small>");
+        $("title").textContent = a.goal;
+        const review = data.review;
+        $("evaluation").innerHTML = review ?
+          '<div class="panel" style="padding:16px;margin-bottom:16px"><div class="row spread"><strong>Review · ' +
+          esc(review.status) + ' · repairs ' + review.iteration + '/' + review.rounds +
+          '</strong><button data-node="' + (review.latest || review.candidate) + '">' +
+          (review.latest ? 'Latest candidate' : 'Final task') + '</button>' +
+          (review.status === "awaiting tests" ? '<button data-node="swarm_test_' + review.iteration + '">Record tests</button>' : '') +
+          btn("Single-task comparison", "baseline") + '</div><p class="copy">' +
+          esc(review.criteria) + '</p>' +
+          (review.checks.length ? '<p class="copy">Last checked bundle · ' + esc(review.checks.join(", ")) + '</p>' : '') +
+          '<details><summary>Compare runs with the same inputs and review settings</summary>' +
+          data.comparisons.map(x => '<p><button data-run="' + x.id + '">' + x.id +
+            '</button> · ' + x.initial + ' initial tasks · ' + x.calls + ' CLI attempts · ' +
+            x.seconds + 's to last event · ' + esc(x.status) + '</p>').join("") + '</details></div>' : "";
+        $("count").textContent = done + " / " + T.length + " complete";
+        $("fill").style.width = (100 * done) / T.length + "%";
+        $("ecount").textContent = data.events.length + " events";
+        const role = (k) => T.find((t) => t.id === k)?.role || "Workspace";
+        $("events").innerHTML = data.events
+          .map(
+            (e) =>
+              '<div class="event"><time>' +
+              new Date(e.at * 1000).toLocaleTimeString("en-GB") +
+              "</time><span>" +
+              esc(role(e.k)) +
+              '</span><span class="muted">' +
+              esc(
+                e.t === "received"
+                  ? "Received from " + role(e.detail)
+                  : e.t + " " + e.detail,
+              ) +
+              "</span></div>",
+          )
+          .join("");
+        draw();
+        inspect();
+        if (!document.querySelector(".node.selected") && focusId !== "@")
+          focusId = "";
+      }
+
+      async function refresh() {
+        if (busy) return;
+        busy = true;
+        try {
+          let old = id,
+            v = await api("state", { r: id });
+          if (old !== id || !v.run) return;
+          data = v;
+          id = v.run.id;
+          let key = id + v.events[0].seq + "-" + v.runs.length;
+          if (last !== key) {
+            last = key;
+            render();
+          }
+        } catch (e) {
+          $("alerts").textContent = e.message;
+        } finally {
+          busy = false;
+        }
+      }
+      async function act(op, extra = {}) {
+        try {
+          $("alerts").textContent = "";
+          await api(op, { r: id, k: focusId, ...extra });
+          refresh();
+        } catch (e) {
+          $("alerts").textContent = e.message;
+        }
+      }
+      document.addEventListener("click", (e) => {
+        let b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.run) {
+          $("history").value = b.dataset.run;
+          $("history").onchange();
+          return;
+        }
+        if (b.dataset.node) {
+          focusId = b.dataset.node;
+          draw();
+          inspect();
+          return;
+        }
+        let a = b.dataset.act;
+        if (!a) return;
+        if (a === "save_project") {
+          const project = window.prompt("Create a new folder under " + cfg.projects +
+            "/ with the selected files. Existing folders are never overwritten.",
+            data.run.project || suggestName(data.run.goal));
+          if (project) act(a, {project, confirmed: true});
+          return;
+        }
+        if (a === "download") return download();
+        if (a === "fork") return openDraft(true);
+        if (a === "baseline") return openDraft(true, true);
+        if (a === "export") {
+          let link = document.createElement("a");
+          link.href = URL.createObjectURL(
+            new Blob(
+              [
+                JSON.stringify(
+                  { run: data.run, review: data.review, tasks: data.tasks, events: data.events },
+                  null,
+                  2,
+                ),
+              ],
+              { type: "application/json" },
+            ),
+          );
+          link.download = "swarm-" + id + ".json";
+          link.click();
+          return;
+        }
+        act(a);
+      });
+      $("history").onchange = () => {
+        id = $("history").value;
+        focusId = last = detailKey = "";
+        refresh();
+      };
+      $("source").onclick = () => {
+        if (!data) return;
+        focusId = "@";
+        detailKey = "";
+        draw();
+        inspect();
+      };
+      window.onresize = () => {
+        if (data) draw();
+      };
+      function opts(w) {
+        return ["manual", "codex", "claude"]
+          .map(
+            (x) =>
+              "<option " +
+              (x === w ? "selected" : "") +
+              " " +
+              (x !== "manual" && !cfg.live ? "disabled" : "") +
+              ">" +
+              x +
+              "</option>",
+          )
+          .join("");
+      }
+      function edit() {
+        $("spec").value = JSON.stringify(nodes, null, 2);
+        $("editor").innerHTML = nodes
+          .map(
+            (n, i) =>
+              '<div class="edit"><details><summary>' +
+              esc(n.role) +
+              '</summary><span class="sub">' +
+              esc(n.task) +
+              '</span></details><span class="muted">' +
+              esc(n.after.join(", ") || "Source packet") +
+              '</span><select aria-label="Worker ' +
+              i +
+              '" data-i="' +
+              i +
+              '">' +
+              opts(n.worker) +
+              "</select></div>",
+          )
+          .join("");
+        let total = nodes.filter((n) => n.worker !== "manual").length;
+        $("usage").textContent = total
+          ? total +
+            " model tasks. Each sends the evidence packet and parent reports to its provider. Uses CLI account quota and may incur charges. Review before approving."
+          : "Manual mode · Copy tasks to any session. Or assign Codex and Claude Code above. The final role can return a downloadable project. Generated files are never executed.";
+      }
+      $("editor").onchange = (e) => {
+        nodes[e.target.dataset.i].worker = e.target.value;
+        edit();
+      };
+      $("all").onchange = () => {
+        if (!$("all").value) return;
+        nodes.forEach(
+          (n, i) =>
+            (n.worker =
+              $("all").value === "mix"
+                ? i % 2
+                  ? "claude"
+                  : "codex"
+                : $("all").value),
+        );
+        $("all").selectedIndex = 0;
+        edit();
+      };
+      function suggestName(goal) {
+        const words = goal.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+          .match(/[a-z0-9]+/g) || [];
+        const skip = new Set("a an the and for to of in i my me we want please create build develop design make implement new project that can with is our help us".split(" "));
+        return words.filter(w => !skip.has(w)).slice(0, 5).join("-").slice(0, 64) || "my-project";
+      }
+      function previewProject() {
+        $("projectPath").textContent = cfg.projects + "/" + $("project").value +
+          " · Created only when you save a bundle.";
+      }
+      function suggestProject() {
+        $("project").value = suggestName($("goal").value);
+        previewProject();
+      }
+      $("project").oninput = () => {
+        $("project").dataset.edited = $("project").value ? "yes" : "";
+        previewProject();
+      };
+      $("goal").oninput = () => {
+        if (!$("project").dataset.edited) suggestProject();
+      };
+      $("kind").onchange = () => {
+        let k = $("kind").value;
+        nodes = structuredClone(cfg.templates[k]);
+        $("goal").value = cfg.goals[k];
+        $("goal").oninput();
+        edit();
+      };
+      $("rounds").onchange = () => {
+        $("contract").hidden = +$("rounds").value < 0;
+        $("reviewer").disabled = $("contract").hidden;
+      };
+      function openDraft(fork = false, baseline = false) {
+        $("project").dataset.edited = "";
+        const review = fork && data.review;
+        $("rounds").value = review ? review.rounds : -1;
+        $("reviewer").innerHTML = opts(review && cfg.live ? review.worker : "manual");
+        $("criteria").value = review ? review.criteria : "";
+        $("testing").value = review && review.testing ? "human" : "auto";
+        $("expected").value = review ? JSON.stringify(review.files) : "";
+        $("rounds").onchange();
+        $("warn").textContent = "";
+        $("raw").open = false;
+        $("src").value = "";
+        if (fork) {
+          nodes = baseline ? structuredClone(cfg.templates["Single task"]) :
+            data.tasks.filter(t => !review || !t.id.startsWith("swarm_")).map(({ id, role, task, after, worker }) => ({
+            id,
+            role,
+            task,
+            after,
+            worker: cfg.live ? worker : "manual",
+          }));
+          if (baseline && cfg.live) nodes[0].worker = review.author;
+          $("goal").value = data.run.goal;
+          $("project").value = data.run.project || suggestName(data.run.goal);
+          previewProject();
+          $("src").value = data.run.src;
+          edit();
+        } else $("kind").onchange();
+        $("draft").showModal();
+      }
+      $("new").onclick = () => {
+        $("kind").selectedIndex = 0;
+        openDraft();
+      };
+      $("apply").onclick = () => {
+        try {
+          let v = JSON.parse($("spec").value);
+          if (
+            !Array.isArray(v) ||
+            !v.every(
+              (n) => n && Array.isArray(n.after) && typeof n.role === "string",
+            )
+          )
+            throw Error("Expected a task array with dependencies");
+          nodes = v;
+          edit();
+          $("warn").textContent = "";
+        } catch (e) {
+          $("warn").textContent = e.message;
+        }
+      };
+      $("plan").onclick = async () => {
+        if (
+          !confirm(
+            "Send the goal only to Codex for one planning call using your account?",
+          )
+        )
+          return;
+        $("plan").disabled = true;
+        $("planhint").textContent = "Planning…";
+        try {
+          nodes = await api("plan", { goal: $("goal").value });
+          edit();
+        } catch (e) {
+          $("warn").textContent = e.message;
+        } finally {
+          $("plan").disabled = false;
+          $("planhint").textContent = "";
+        }
+      };
+      async function download() {
+        let response = await fetch("/api", {
+          method: "POST",
+          headers: { "X-Swarm": "__TOKEN__" },
+          body: JSON.stringify({ op: "download", r: id, k: focusId }),
+        });
+        if (!response.ok) {
+          $("alerts").textContent = "Could not download artifact.";
+          return;
+        }
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = "swarm-" + id + "-" + focusId + ".zip";
+        link.click();
+      }
+      $("attachments").onchange = async (e) => {
+        try {
+          let batch = "";
+          for (const f of e.target.files) {
+            if (f.size > 100000 || /^\.|\.env$|\.(pem|key|p12)$/i.test(f.name))
+              throw Error("Select small, non-secret text files only.");
+            const text = await f.text();
+            if (text.includes("\0") || text.includes("�"))
+              throw Error("Expected a UTF-8 text file.");
+            batch += "\n[" + f.name + "]\n" + text;
+          }
+          if (batch.length + $("src").value.length > 40000)
+            throw Error("Sources exceed 40k characters.");
+          $("src").value += batch;
+          $("warn").textContent = "";
+        } catch (e) {
+          $("warn").textContent = e.message;
+        }
+        e.target.value = "";
+      };
+      async function start(demo) {
+        try {
+          let tasks = demo ? [] : JSON.parse($("spec").value);
+          if (!demo && JSON.stringify(tasks) !== JSON.stringify(nodes))
+            throw Error("Apply JSON before approving the graph.");
+          if (!demo && !$("goal").value.trim())
+            throw Error("Enter a goal first.");
+          let calls = tasks.filter((t) => t.worker !== "manual").length;
+          const rounds = +$("rounds").value;
+          const review = demo || rounds < 0 ? null : {
+            worker: $("reviewer").value, rounds, criteria: $("criteria").value,
+            testing: $("testing").value === "human",
+            files: JSON.parse($("expected").value.trim() || "{}")
+          };
+          let extra = "";
+          if (review) {
+            const sink = tasks.find(t => !tasks.some(n => n.after.includes(t.id)));
+            if (!sink) throw Error("Missing final task");
+            if (review.worker !== "manual") calls += rounds + 1;
+            if (sink.worker !== "manual") calls += 2 * rounds;
+            extra = " Reviewer: " + review.worker + ". Up to " + rounds +
+              " investigations and repairs by " + sink.worker + ".";
+          }
+          if (
+            calls &&
+            !confirm(
+              "Approve up to " +
+                calls +
+                " automatic CLI tasks?" + extra + " The selected providers receive the goal, source packet and parent reports. Account usage may incur charges.",
+            )
+          )
+            return;
+
+          $("start").disabled = true;
+          let r = demo
+            ? await api("demo")
+            : await api("start", {
+                goal: $("goal").value,
+                src: $("src").value,
+                nodes: tasks,
+                project: $("project").value,
+                review, confirmed: true,
+              });
+          id = r;
+          last = focusId = detailKey = "";
+          $("draft").close();
+          refresh();
+        } catch (e) {
+          $("warn").textContent = e.message;
+        } finally {
+          $("start").disabled = false;
+        }
+      }
+      $("start").onclick = () => start(false);
+      $("demo").onclick = () => start(true);
+      async function boot() {
+        cfg = await api("init");
+        $("mode").textContent = cfg.live
+          ? "Local · CLI enabled"
+          : "Local · Models off";
+        $("plan").disabled = !cfg.live;
+        $("planhint").textContent = cfg.live
+          ? "Sends goal only"
+          : "CLI disabled";
+        $("kind").innerHTML = Object.keys(cfg.templates)
+          .map((k) => "<option>" + k + "</option>")
+          .join("");
+        $("all").innerHTML =
+          '<option value="">Assign all</option>' +
+          (cfg.live ? '<option value="mix">Mix providers</option>' : "") +
+          opts("manual");
+        if (!(await api("state")).runs.length) {
+          $("title").textContent = "What do you want to accomplish?";
+          openDraft();
+        } else if (location.hash === "#new") openDraft();
+        await refresh();
+        setInterval(refresh, 1300);
+      }
+      boot();
+    </script>
+  </body>
+</html>
