@@ -1,6 +1,9 @@
 """Bounded extensions to an approved graph. No provider calls or file writes."""
 
 import json
+
+import providers
+import experiment
 from artifacts import parse
 from plans import validate
 
@@ -12,20 +15,19 @@ Never claim execution. If evidence is insufficient, request revision. Return ONL
 
 def policy(nodes, config):
     if isinstance(config, dict):
-        config = {"testing": False, **config}
+        config = {"testing": False, "handoff": False, "execute": False, **config}
     if (
         not isinstance(config, dict)
-        or set(config) != {"worker", "rounds", "criteria", "files", "testing"}
-        or type(config["testing"]) is not bool
+        or set(config)
+        != {"worker", "rounds", "criteria", "files", "testing", "handoff", "execute"}
+        or any(
+            type(config[key]) is not bool for key in ("testing", "handoff", "execute")
+        )
     ):
         raise ValueError("Invalid review settings")
     worker, rounds = config["worker"], config["rounds"]
     criteria, files = config["criteria"], config["files"]
-    if (
-        worker not in ("manual", "codex", "claude")
-        or type(rounds) is not int
-        or not 0 <= rounds <= 3
-    ):
+    if not providers.valid(worker) or type(rounds) is not int or not 0 <= rounds <= 3:
         raise ValueError("Choose a reviewer and 0–3 repairs")
     if not isinstance(criteria, str) or not criteria.strip() or len(criteria) > 2000:
         raise ValueError("Enter review criteria (1–2000 characters)")
@@ -41,7 +43,13 @@ def policy(nodes, config):
         )
     ):
         raise ValueError("Use safe file names mapped to null or exact expected text")
-    reserved = 1 + 3 * rounds + config["testing"] * (rounds + 1)
+    if config["execute"] and (config["testing"] or not experiment.available()):
+        raise ValueError("Choose one test mode. Local execution requires macOS.")
+    reserved = (
+        1
+        + 3 * rounds
+        + (config["testing"] + config["execute"] + config["handoff"]) * (rounds + 1)
+    )
     if len(nodes) + reserved > 20 or any(n["id"].startswith("swarm_") for n in nodes):
         raise ValueError(
             f"Reserve {reserved} tasks for adaptive review (20 total) and avoid swarm_ IDs"
@@ -100,11 +108,23 @@ def advance(c, r, k, text, event):
     candidate = p["candidate"]
     extra = []
     test = f"swarm_test_{i}"
+    ack = f"swarm_ack_{i}"
     if k == candidate:
         p["latest"] = k
         p["checks"] = check(text, p["files"])
         event(c, r, k, "bundle checks", ", ".join(p["checks"]) or "passed")
-        if p["testing"] and not p["checks"]:
+        if p.get("execute") and not p["checks"]:
+            p["status"] = "experiment"
+            extra.append(
+                dict(
+                    id=test,
+                    role=f"Python experiment {i}",
+                    worker="experiment",
+                    after=[candidate],
+                    task="Run experiment.py once in a fresh restricted workspace and capture exit status and output.",
+                )
+            )
+        elif p["testing"] and not p["checks"]:
             p["status"] = "awaiting tests"
             extra.append(
                 dict(
@@ -121,9 +141,10 @@ def advance(c, r, k, text, event):
             raise ValueError(
                 "Enter PASS or FAIL on line one and test observations below"
             )
+        label = "Python experiment" if p.get("execute") else "Human test"
         if outcome.strip() == "FAIL":
-            p["checks"].append("Human test failed")
-        event(c, r, k, "human test", outcome.strip())
+            p["checks"].append(label + " failed")
+        event(c, r, k, label, outcome.strip())
     if k == test or (k == candidate and not extra):
         p["status"] = "reviewing"
         extra.append(
@@ -135,16 +156,42 @@ def advance(c, r, k, text, event):
                 worker=p["worker"],
             )
         )
-    elif k == judge:
+    elif k == judge and p.get("handoff"):
         result = verdict(text)
         event(c, r, k, result["decision"], result["evidence"][:500])
+        p["status"] = "awaiting acknowledgment"
+        parents = json.loads(
+            c.execute(
+                "select spec from tasks where r=? and k=?", (r, judge)
+            ).fetchone()[0]
+        )["after"]
+        extra.append(
+            dict(
+                id=ack,
+                role=f"Results acknowledgment {i}",
+                worker=p["author"],
+                after=[judge] + parents,
+                task="Address every finding. Accept, dispute with evidence, or defer with reasons. Record observed results versus predictions, negative findings, affected files, remaining uncertainty and next action. Do not claim unobserved outcomes.",
+            )
+        )
+    elif k == judge or k == ack:
+        if k == ack:
+            result = verdict(
+                c.execute(
+                    "select output from tasks where r=? and k=?", (r, judge)
+                ).fetchone()[0]
+            )
+            event(c, r, k, "acknowledged", judge)
+        else:
+            result = verdict(text)
+            event(c, r, k, result["decision"], result["evidence"][:500])
         if result["decision"] == "pass" and not p["checks"]:
             p["status"] = "passed"
         elif i >= p["rounds"]:
             p["status"] = "unresolved"
         else:
             i += 1
-            deps = [candidate, judge]
+            deps = [candidate, judge] + ([ack] if k == ack else [])
             if c.execute(
                 "select 1 from inbox where r=? and k=? and sender=?", (r, judge, test)
             ).fetchone():
@@ -182,7 +229,8 @@ def advance(c, r, k, text, event):
                 json.loads(x[0])
                 for x in c.execute("select spec from tasks where r=?", (r,))
             ]
-            + extra
+            + extra,
+            internal=True,
         )
         for n in extra:
             key = n["id"]
@@ -214,14 +262,26 @@ def compare(c, run, policy):
     ):
         other = json.loads(row["config"])
         if any(
-            policy[key] != other[key]
-            for key in ("criteria", "files", "worker", "rounds", "author", "testing")
+            policy.get(key, False) != other.get(key, False)
+            for key in (
+                "criteria",
+                "files",
+                "worker",
+                "rounds",
+                "author",
+                "testing",
+                "handoff",
+                "execute",
+            )
         ):
             continue
         initial, calls = c.execute(
-            "select sum(substr(k,1,6)!='swarm_'),sum(attempt) from tasks where r=?",
+            "select sum(substr(k,1,6)!='swarm_'),sum(case when json_extract(spec,'$.worker')!='experiment' then attempt else 0 end) from tasks where r=?",
             (row["id"],),
         ).fetchone()
+        calls += c.execute(
+            "select count(*) from audits where r=?", (row["id"],)
+        ).fetchone()[0]
         end = c.execute(
             "select max(at) from events where r=?", (row["id"],)
         ).fetchone()[0]
@@ -235,3 +295,50 @@ def compare(c, run, policy):
             )
         )
     return results
+
+
+def threads(tasks, policy):
+    """Task outputs are the immutable message bodies. Only expose posted references."""
+    index = {t["id"]: t for t in tasks}
+    rows = []
+
+    def add(subject, request, reply, ack):
+        keys = [request, reply, ack]
+        if request not in index:
+            return
+        sent = [
+            key if index.get(key, {}).get("state") == "done" else None for key in keys
+        ]
+        status = next(
+            (
+                label
+                for key, label in zip(
+                    sent, ["draft", "pending reply", "pending acknowledgment"]
+                )
+                if not key
+            ),
+            "acknowledged",
+        )
+        rows.append(
+            dict(
+                subject=subject,
+                request=sent[0],
+                reply=sent[1],
+                ack=sent[2],
+                status=status,
+            )
+        )
+
+    if "request" in index.get("reply", {}).get("after", []) and "reply" in index.get(
+        "ack", {}
+    ).get("after", []):
+        add("Design", "request", "reply", "ack")
+    if policy and policy.get("handoff"):
+        for i in range(policy["iteration"] + 1):
+            add(
+                f"Results {i}",
+                policy["original"] if not i else f"swarm_revision_{i}",
+                f"swarm_review_{i}",
+                f"swarm_ack_{i}",
+            )
+    return rows

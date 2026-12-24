@@ -3,7 +3,7 @@
 import io, json, re, zipfile
 from pathlib import PurePosixPath
 
-FORMAT = """Return only a JSON object with keys "summary" (plain text) and "files" (object mapping safe relative file names to full UTF-8 text). Return at least one file. Use no more than 20 files, under 50000 characters total. No fences. Use simple portable file names without leading dots, shell startup files, secrets or live integration credentials. The artifact will be downloaded for human review, never automatically run."""
+FORMAT = """Return only a JSON object with keys "summary" (plain text) and "files" (object mapping safe relative file names to full UTF-8 text). Return at least one file. Use no more than 20 files, under 50000 characters total. No fences. Use simple portable file names without leading dots, shell startup files, secrets or live integration credentials. Only an explicitly approved experiment.py may be run by the harness."""
 
 
 def parse(text):

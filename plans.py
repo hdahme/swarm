@@ -1,6 +1,7 @@
 """Small, editable role graphs. A task subscribes to the outputs of its parents."""
 
-import re, graphlib
+import providers
+import re, graphlib, json
 
 TEMPLATES = {
     "Diligence": [
@@ -163,7 +164,7 @@ def template(name, worker="manual"):
     ]
 
 
-def validate(nodes):
+def validate(nodes, *, internal=False):
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 20:
         raise ValueError("Use 1–20 tasks.")
     g = {}
@@ -186,7 +187,9 @@ def validate(nodes):
         for k, size in [("role", 60), ("task", 2500)]:
             if not isinstance(n[k], str) or not n[k].strip() or len(n[k]) > size:
                 raise ValueError("Invalid " + k)
-        if n["worker"] not in ("codex", "claude", "manual"):
+        if not providers.valid(n["worker"]) and not (
+            internal and n["worker"] == "experiment" and i.startswith("swarm_test_")
+        ):
             raise ValueError("Unknown worker.")
         a = n["after"]
         if (
@@ -314,3 +317,148 @@ TEMPLATES = {
     **TEMPLATES,
 }
 GOALS = {"Discover & build": "", "Hypotheses": "", "Single task": "", **GOALS}
+
+RESEARCH = "Research & implement"
+TEMPLATES[RESEARCH] = [
+    (
+        "hypothesis",
+        "Researcher",
+        "Frame a falsifiable hypothesis, baseline, measurable prediction and minimum experiment. Identify missing data and confounders.",
+        [],
+    ),
+    (
+        "alternative",
+        "Rival researcher",
+        "Independently propose a competing mechanism and low-cost control. Identify evidence that would distinguish them.",
+        [],
+    ),
+    (
+        "request",
+        "Design request",
+        "Select a method and preregister the design. Record prediction, matched baseline, controls, sampling and leakage checks, seed, metrics, limitations and stop rule. Request independent review.",
+        ["hypothesis", "alternative"],
+    ),
+    (
+        "reply",
+        "Design reviewer",
+        "Begin with BLOCKED on its own line if implementation needs human intervention. Otherwise begin with REVISE or ADVISE. Audit the design independently. Identify each material issue, severity and required evidence. Give concrete counterexamples. Treat unavailable evidence as missing.",
+        ["request"],
+    ),
+    (
+        "ack",
+        "Design acknowledgment",
+        "For each finding accept, dispute with evidence, or defer with a reason. Freeze the corrected protocol and list unresolved blockers. Where blocked restrict work to a diagnostic using labeled synthetic inputs.",
+        ["request", "reply"],
+    ),
+    (
+        "deliver",
+        "Implementer",
+        "Implement the acknowledged protocol as complete usable files. Include a reproducible baseline comparison, fixtures, and a lesson.md explaining predictions, assumptions, limitations and next test. Do not invent results.",
+        ["request", "reply", "ack"],
+    ),
+]
+GOALS[RESEARCH] = ""
+
+
+def planning_prompt(goal):
+    return """As the Swarm planner, design the smallest useful dependency graph for this objective.
+Start from the requested outcome. Invent specific roles and instructions only where each contributes a necessary decision or output. A direct answer, rewrite or summary usually needs just one task. For comparisons use relevant alternatives and a decision. Research may need rival explanations or evidence checks. Only include implementation, prototypes, code or tests when the requested outcome calls for them. Do not add generic stages by default.
+Use parallel branches only for genuinely independent work. Pass all required evidence via direct parent IDs. End with one sink producing the requested result as one or more text files (a single answer.md is fine). Everyone receives the goal and shared source packet at execution time. You cannot see the packet now. No tools, external actions, browsing or invented evidence.
+Return ONLY a JSON array of 1–12 objects. Each has exactly id (unique lowercase slug starting with a letter, max 32 characters, no swarm_ prefix), role (max 60 characters), task (max 2500 characters), after (array of parent IDs), worker (always "auto"). Do not assign providers.
+Objective: """ + json.dumps(goal, ensure_ascii=False)
+
+
+def draft(nodes):
+    if (
+        not isinstance(nodes, list)
+        or len(nodes) > 12
+        or not all(isinstance(n, dict) for n in nodes)
+    ):
+        raise ValueError("Expected a graph of 1–12 tasks")
+    clean = validate([dict(n, worker="manual") for n in nodes])
+    if any(n["id"].startswith("swarm_") for n in clean):
+        raise ValueError("Reserved task ID in proposal")
+    return [dict(n, worker="auto") for n in clean]
+
+
+def local_plan(goal):
+    """Offline drafting without sending the objective anywhere."""
+
+    def node(key, role, task, *parents):
+        return dict(id=key, role=role, task=task, after=list(parents))
+
+    if re.search(
+        r"\b(summariz\w*|summaris\w*|rewrite|translate|extract|proofread)\b", goal, re.I
+    ):
+        nodes = [
+            node(
+                "answer",
+                "Document editor",
+                "Produce the requested text from the supplied material. Preserve meaning, qualifications and source references.",
+            )
+        ]
+    elif re.search(r"\b(compare|choose|versus|vs|evaluate|decide)\b", goal, re.I):
+        nodes = [
+            node(
+                "options",
+                "Alternatives analyst",
+                "Identify the alternatives, constraints and evidence for each.",
+            ),
+            node(
+                "risks",
+                "Independent skeptic",
+                "Identify failure modes, confounders and missing information independently.",
+            ),
+            node(
+                "decision",
+                "Decision writer",
+                "Compare the alternatives against the objective. Explain tradeoffs, uncertainties and the decision.",
+                "options",
+                "risks",
+            ),
+        ]
+    elif re.search(
+        r"\b(build|implement|program|prototype|code)\b", goal, re.I
+    ) and not re.search(r"\b(no|avoid|without|not|never)\b", goal, re.I):
+        nodes = [
+            node(
+                "criteria",
+                "Requirements analyst",
+                "Identify constraints, inputs and concrete acceptance checks.",
+            ),
+            node(
+                "solution",
+                "Implementer",
+                "Create the requested working deliverable with usage and verification instructions.",
+                "criteria",
+            ),
+        ]
+    elif re.search(r"\b(research|investigate|hypotheses|explain why)\b", goal, re.I):
+        nodes = [
+            node(
+                "evidence",
+                "Evidence analyst",
+                "Develop a supported explanation and identify what remains unknown.",
+            ),
+            node(
+                "rival",
+                "Rival analyst",
+                "Find an independent competing explanation and a discriminating observation.",
+            ),
+            node(
+                "findings",
+                "Research editor",
+                "Answer the objective with sources, alternatives and limitations.",
+                "evidence",
+                "rival",
+            ),
+        ]
+    else:
+        nodes = [
+            node(
+                "answer",
+                "Generalist",
+                "Respond directly to the requested objective. State any important assumptions.",
+            )
+        ]
+    return draft(nodes)

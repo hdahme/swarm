@@ -249,6 +249,104 @@ class ReviewTests(unittest.TestCase):
         )
         self.assertEqual(s["review"]["status"], "passed")
 
+    def test_design_handoff(self):
+        self.r = app.create("Study", "", template("Research & implement"))
+        for key in ["hypothesis", "alternative", "request"]:
+            s = self.send(key, key + " report")
+        self.assertEqual(s["mailbox"][0]["status"], "pending reply")
+        with self.assertRaises(ValueError):
+            self.send("ack", "premature")
+        s = self.send("reply", "BLOCKED\nNeed evidence")
+        self.assertEqual(s["mailbox"][0]["status"], "pending acknowledgment")
+        app.init()
+        app.api(dict(op="resume", r=self.r))
+        s = self.send("ack", "Defer until available")
+        self.assertEqual(s["mailbox"][0]["status"], "acknowledged")
+        self.assertEqual(s["run"]["state"], "paused")
+        with self.assertRaises(ValueError):
+            self.send("deliver", "ignored")
+        app.api(dict(op="resume", r=self.r))
+        with self.assertRaises(ValueError):
+            self.send("reply", "overwrite")
+        self.assertIn("Defer until available", app.state(self.r)["tasks"][-1]["prompt"])
+
+    @unittest.skipUnless(app.experiment.available(), "macOS only")
+    def test_experiment_repair(self):
+        req = dict(
+            op="start",
+            goal="Sum",
+            src="",
+            nodes=template("Single task"),
+            review=dict(
+                worker="manual",
+                criteria="Sum correctly",
+                files={},
+                rounds=1,
+                execute=True,
+                handoff=True,
+            ),
+        )
+        with self.assertRaises(ValueError):
+            app.api(req)
+        with self.assertRaises(ValueError):
+            validate(template("Single task", "experiment"))
+        self.r = app.api(dict(req, approve_execution=True))
+        for i, code in enumerate(
+            ["assert False", "from calc import add;print(add(1,2))"]
+        ):
+            key = "deliver" if not i else "swarm_revision_1"
+            self.send(
+                key,
+                json.dumps(
+                    dict(
+                        summary="sum",
+                        files={
+                            "experiment.py": code,
+                            "calc.py": "def add(a,b): return a+b",
+                        },
+                    )
+                ),
+            )
+            run, k, _, w, q = app.claim()
+            self.assertEqual(w, "experiment")
+            outcome = app.experiment.run(q)
+            self.assertTrue(outcome.startswith("PASS" if i else "FAIL"), outcome)
+            with app.db() as c:
+                app.finish(c, run, k, outcome)
+            s = self.send(
+                f"swarm_review_{i}",
+                '{"decision":"pass","evidence":"claimed","investigate":"Check sum"}',
+            )
+            self.assertEqual(s["mailbox"][-1]["status"], "pending acknowledgment")
+            self.assertIn("Python exit", s["tasks"][-1]["prompt"])
+            s = self.send(f"swarm_ack_{i}", "Disposition with evidence")
+            if not i:
+                self.assertEqual(s["review"]["status"], "revising")
+                s = self.send("swarm_probe_1", "Confirmed")
+                self.assertIn("Disposition with evidence", s["tasks"][-1]["prompt"])
+        self.assertEqual(s["review"]["status"], "passed")
+        self.assertEqual(s["run"]["state"], "complete")
+        self.assertEqual(s["comparisons"][0]["calls"], 0)
+        self.assertEqual([t["status"] for t in s["mailbox"]], ["acknowledged"] * 2)
+
+    @unittest.skipUnless(app.experiment.available(), "macOS only")
+    def test_experiment_limits(self):
+        for code in [
+            "open('/etc/hosts').read()",
+            "open('output','w')",
+            "import subprocess; subprocess.run(['/bin/true'])",
+            "import socket;socket.socket().bind(('127.0.0.1',0))",
+        ]:
+            output = app.experiment.run(
+                json.dumps(
+                    dict(
+                        summary="test",
+                        files={"experiment.py": code + ";print('allowed')"},
+                    )
+                )
+            )
+            self.assertIn("PermissionError", output)
+
     def test_automatic_handoff(self):
         with patch.object(app, "LIVE", True):
             config = dict(

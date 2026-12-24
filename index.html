@@ -313,7 +313,7 @@
         border: 1px solid var(--line);
         border-radius: 18px;
         padding: 25px;
-        width: min(790px, 94vw);
+        width: min(900px, 94vw);
         max-height: 92vh;
         color: inherit;
       }
@@ -347,7 +347,7 @@
       }
       .edit {
         display: grid;
-        grid-template-columns: 1fr 1fr 110px;
+        grid-template-columns: 1fr 0.8fr minmax(120px, 32%);
         padding: 6px 0;
         align-items: center;
         font-size: 13px;
@@ -453,11 +453,16 @@
         padding: 4px 0;
       }
       #draft #editor select {
-        min-width: 106px;
+        max-width: 100%;min-width: 106px;
       }
       #draft textarea:not(#spec) {
         font-size: 14px;
       }
+      #stages {display:flex; align-items:center; gap:10px; overflow-x:auto; padding:16px 0}
+      #stages section {display:grid; gap:6px; min-width:145px}
+      #stages button {text-align:left; white-space:normal; font-size:13px; padding:10px; background:#f6f4fc; border:1px solid #ded7f5}
+      #stages small {display:block;margin-top:4px;color:#6944a6}
+      #graphPreview[hidden] {display:none}
     </style>
   </head>
   <body>
@@ -495,6 +500,8 @@
         <div class="row actions" id="actions"></div>
       </div>
       <h1 id="title"></h1>
+      <div id="limits"></div>
+      <div id="mailbox"></div>
       <div id="evaluation"></div>
       <div class="grid">
         <div class="panel">
@@ -538,10 +545,6 @@
           Close
         </button>
       </div>
-      <div class="row actions">
-        <select id="kind" aria-label="Template"></select
-        ><button id="plan">Plan with Codex</button><small id="planhint"></small>
-      </div>
       <label for="goal">What outcome do you want?</label
       ><textarea
         rows="2"
@@ -567,16 +570,30 @@
           multiple
         /><small>Attach text files · 40k characters total</small>
       </div>
-      <div class="row spread">
-        <label>Roles and dependencies</label
-        ><select id="all" aria-label="Assign all workers"></select>
+      <div class="row actions">
+        <select id="kind" aria-label="Graph type"></select>
+        <select id="planner" aria-label="Planner"></select>
+        <small id="planhint"></small>
       </div>
+      <div id="graphPreview" hidden>
+      <div class="row spread">
+        <label>Proposed graph</label>
+        <button id="plan" class="tiny">Regenerate</button>
+        <select id="all" aria-label="Assign all workers"></select>
+      </div>
+      <div id="stages"></div>
+      <details id="suggestions">
+        <summary>Model suggestions by task</summary>
+        <p class="notice">Based on published capabilities. These are starting points, not benchmark rankings. OpenCode routes the suggested document model through OpenRouter.</p>
+        <div id="picks"></div><button id="applyPicks">Assign suggested models</button>
+      </details>
       <div id="editor"></div>
       <details id="raw">
         <summary>Edit graph JSON · add, remove or rewire roles</summary>
         <textarea rows="10" id="spec"></textarea
         ><button id="apply">Apply JSON</button>
       </details>
+      </div>
       <label for="rounds">Independent review &amp; repair</label>
       <div class="row">
         <select id="rounds">
@@ -591,13 +608,35 @@
       <div id="contract" hidden>
         <label for="criteria">What must the finished work demonstrate?</label>
         <textarea id="criteria" rows="3" maxlength="2000"></textarea>
+        <label for="handoff">Results handoff</label>
+        <select id="handoff"><option value="off">Review only</option><option value="on">Require implementer acknowledgment after each review</option></select>
         <label for="testing">Before each review</label>
         <select id="testing"><option value="auto">Check files automatically</option>
+          <option value="python" id="pyoption">Run experiment.py locally on every valid candidate</option>
           <option value="human">Also require my test results when files pass</option></select>
         <label for="expected">Optional file checks · null requires a file, a string requires exact text</label>
         <textarea id="expected" rows="2" placeholder='{"README.md":null,"answer.txt":"42"}'></textarea>
-        <p class="notice">Each repair uses the final worker for an optional investigation and a full revision, followed by a fresh review. Reviewers see the candidate and sources. No generated code runs.</p>
+        <p class="notice">Each repair uses the final worker for an optional investigation and a full revision, followed by a fresh review. Reviewers see the candidate and sources. Local Python execution requires separate approval.</p>
       </div>
+      <details id="runSettings">
+        <summary>Workspace, call limits &amp; recurring audits</summary>
+        <label for="workspace">Project storage</label>
+        <select id="workspace"><option value="no">SQLite only</option><option value="yes">Create a Git workspace with one folder per bundle</option></select>
+        <label for="limit">Maximum CLI attempts including retries and audits · 0–100</label>
+        <input type="number" id="limit" min="0" max="100" value="20">
+        <label for="cents">Claude Code estimated cost threshold per call · US cents, 0 disables</label>
+        <input id="cents" type="number" value="0" min="0" max="100000">
+        <small>Other CLIs have no dollar threshold. Actual charges may exceed estimates.</small>
+        <label for="seconds">Python wall time per candidate in seconds · 10–3600</label>
+        <input type="number" id="seconds" min="10" max="3600" value="10">
+        <label for="audit">Independent progress audits · active runs with new reports only</label>
+        <select id="audit"></select>
+        <label for="auditCount">Maximum audits · 0 disables, up to 10</label>
+        <input type="number" id="auditCount" min="0" max="10" value="0">
+        <label for="interval">Minutes between audits · 1–1440</label>
+        <input type="number" id="interval" min="1" max="1440" value="30">
+        <small>Auditors receive the goal, sources and excerpts from every completed task. Reports are advisory.</small>
+      </details>
       <p class="notice" id="usage"></p>
       <p id="warn"></p>
       <div class="row spread draft-actions">
@@ -618,6 +657,7 @@
         id = "",
         focusId = "",
         nodes = [],
+        draftGoal = null, planning = false, draftVersion = 0,
         last = "",
         detailKey = "",
         busy = false;
@@ -777,7 +817,7 @@
               'px"><div class="num">' +
               String(i + 1).padStart(2, "0") +
               " / " +
-              (data.run.mode === "demo" ? "FIXTURE" : n.worker.toUpperCase()) +
+              (data.run.mode === "demo" ? "FIXTURE" : esc(n.worker.split(":")[0].toUpperCase())) +
               "</div><b>" +
               esc(n.role) +
               '</b><span class="status"><i class="dot"></i>' +
@@ -804,7 +844,7 @@
           '<div class="eyebrow">' +
           esc(n.id) +
           " · " +
-          (data.run.mode === "demo" ? "scripted demo" : n.worker) +
+          (data.run.mode === "demo" ? "scripted demo" : esc(n.worker)) +
           "</div><h2>" +
           esc(n.role) +
           '</h2><p class="copy muted">' +
@@ -834,6 +874,7 @@
               '</div><p class="copy">' +
               esc(n.output || "Awaiting output.") +
               "</p>") +
+          (n.state === "running" && n.worker === "experiment" ? btn("Stop experiment","stop_experiment") : "") +
           (n.state === "failed" && n.attempt < 3
             ? btn("Retry worker", "retry")
             : "") +
@@ -928,6 +969,21 @@
           "<small>" + esc(saved ? "Saved to " + saved.detail : a.project) + "</small>");
         $("title").textContent = a.goal;
         const review = data.review;
+        const control = data.controls;
+        $("limits").innerHTML = a.mode==="demo" ? "" :
+          '<div class="panel" style="padding:12px;margin-bottom:12px"><div class="row spread"><small>' +
+          control.used + '/' + control.limit + ' CLI attempts · ' + data.audits.length + ' audits</small>' +
+          (a.state!=="complete" && control.used>=control.limit ? btn("Increase call limit","raise_limit") : "") +
+          (control.count && a.state!=="complete" ? btn("Cancel future audits","cancel_audits") : "") +
+          '</div>' + (control.path ? '<p class="copy">' + esc(control.path) + '</p>' : '') +
+          data.audits.map(x=>'<details><summary>Audit ' + x.seq + ' · ' + esc(control.audit) + ' · ' + esc(x.state) +
+          '</summary><pre class="copy">' + esc(x.report) + '</pre></details>').join("")+'</div>';
+        $("mailbox").innerHTML = data.mailbox.length ?
+          '<div class="panel" style="padding:16px;margin-bottom:12px"><div class="row spread"><strong>Mailbox</strong><small>Run ' + esc(id) + '</small></div>' +
+          data.mailbox.map(t => '<div class="row" style="margin-top:8px"><b>' + esc(t.subject) +
+            '</b>' + ["request","reply","ack"].map(k => t[k] ?
+              '<button class="tiny" data-node="' + esc(t[k]) + '">' + k + '</button>' : '').join("") +
+            '<small>' + esc(t.status) + '</small></div>').join("") + '</div>' : "";
         $("evaluation").innerHTML = review ?
           '<div class="panel" style="padding:16px;margin-bottom:16px"><div class="row spread"><strong>Review · ' +
           esc(review.status) + ' · repairs ' + review.iteration + '/' + review.rounds +
@@ -1012,6 +1068,11 @@
         }
         let a = b.dataset.act;
         if (!a) return;
+        if (a==="raise_limit") {
+          const limit=Number(prompt("Approve a new total CLI attempt limit including retries and audits (max 100). Existing assignments may incur charges."));
+          if(limit) act(a,{limit,confirmed:true});
+          return;
+        }
         if (a === "save_project") {
           const project = window.prompt("Create a new folder under " + cfg.projects +
             "/ with the selected files. Existing folders are never overwritten.",
@@ -1028,7 +1089,7 @@
             new Blob(
               [
                 JSON.stringify(
-                  { run: data.run, review: data.review, tasks: data.tasks, events: data.events },
+                  { run: data.run, review: data.review, mailbox: data.mailbox, controls:data.controls, audits:data.audits, tasks: data.tasks, events: data.events },
                   null,
                   2,
                 ),
@@ -1057,21 +1118,83 @@
       window.onresize = () => {
         if (data) draw();
       };
-      function opts(w) {
-        return ["manual", "codex", "claude"]
-          .map(
-            (x) =>
-              "<option " +
-              (x === w ? "selected" : "") +
-              " " +
-              (x !== "manual" && !cfg.live ? "disabled" : "") +
-              ">" +
-              x +
-              "</option>",
-          )
-          .join("");
+      function resolveModel(worker,n) {
+        if(worker!=="auto") return worker;
+        if(!cfg.live) return "manual";
+        const preferred=n ? recommend(n).worker : cfg.cards.review.worker;
+        const order=[preferred, cfg.cards.review.worker, cfg.cards.build.worker, cfg.cards.research.worker, cfg.cards.sources.worker];
+        return order.find(x=>cfg.installed[x.split(":")[0]]) || "manual";
       }
+      function opts(w,n=null) {
+        const choices = new Map([["auto","Auto · "+resolveModel("auto",n)],["manual","Manual"], ...Object.keys(cfg.installed).map(k=>[k,k+" · default"]),
+          ...Object.values(cfg.cards).map(c=>[c.worker,c.worker.split(":")[0]+" · "+c.label])]);
+        if (!choices.has(w)) choices.set(w,w);
+        return Array.from(choices,([key,label])=>{
+          const missing = !["auto","manual"].includes(key) && !cfg.installed[key.split(":")[0]];
+          return '<option value="'+esc(key)+'" '+(key===w?"selected ":"")+
+            (!["auto","manual"].includes(key) && (!cfg.live || missing)?"disabled":"")+'>'+esc(label)+(missing?" (missing)":"")+'</option>';
+        }).join("");
+      }
+      function recommend(n) {
+        const role=n.role.toLowerCase();
+        const category=n.id==="alternative" ? "review" : n.id==="ack" ? "build" : /review|audit|challenge|skeptic|counter|verify|check|reply|critic|red team/.test(role) ? "review" :
+          /build|implement|prototype|develop|revision|code|engineer/.test(role) ? "build" :
+          /source|intake|memo|extract|summar|editor|evidence|scribe|acknowledgment|writer|translator/.test(role) ? "sources" :
+          /hypothes|research|experiment|design|method|rival|mechanism|scout/.test(role) ? "research" :
+          /debug|implement|software|code/i.test(n.task+" "+$("goal").value) ? "build" : "research";
+        return cfg.cards[category];
+      }
+      $("applyPicks").onclick=()=>{
+        for(const n of nodes) {
+          const w=recommend(n).worker;
+          n.worker=cfg.installed[w.split(":")[0]] ? w : "manual";
+        }
+        $("reviewer").value=cfg.installed.codex ? cfg.cards.review.worker : "manual";
+        edit();
+      };
+      function showPicks() {
+        $("applyPicks").disabled=!cfg.live;
+        $("picks").innerHTML=nodes.map(n=>{
+          const c=recommend(n);
+          return '<p><b>'+esc(n.role)+'</b> · <a target="_blank" rel="noreferrer" href="'+esc(c.url)+'">'+esc(c.label)+'</a><br><small>'+esc(c.why)+'</small></p>';
+        }).join("");
+      }
+      function updateDraft() {
+        const pending=!nodes.length || (draftGoal!==null && draftGoal!==$("goal").value.trim());
+        $("graphPreview").hidden=pending;
+        $("start").textContent=planning ? "Generating…" : pending ? "Generate graph" : "Approve & run";
+        $("plan").textContent=plannerChoice()==="manual"?"Regenerate locally":"Regenerate via "+plannerChoice()+" (1 call)";
+        $("planhint").textContent=planning ? "Planning…" : pending ?
+          (plannerChoice()==="manual" ? "Local planning · no model calls" : "Sends goal only to "+plannerChoice()+" · one potentially billable call") :
+          nodes.length+" tasks · assignments are editable";
+        return pending;
+      }
+      function plannerChoice() {
+        return $("planner").value==="auto" ?
+          (cfg.live && Object.keys(cfg.installed).find(k=>cfg.installed[k]) || "manual") : $("planner").value;
+      }
+      function drawDraft() {
+        const ready=new Set(), remaining=new Set(nodes), stages=[];
+        while(remaining.size) {
+          const layer=[...remaining].filter(n=>n.after.every(p=>ready.has(p)));
+          if(!layer.length) { $("stages").textContent="Check graph dependencies.";return; }
+          stages.push('<section>'+layer.map(n=>'<button data-preview="'+nodes.indexOf(n)+'">'+esc(n.role)+
+            '<small>'+esc(resolveModel(n.worker,n).split(":")[0])+'</small></button>').join("")+'</section>');
+          for(const n of layer){ready.add(n.id);remaining.delete(n)}
+        }
+        $("stages").innerHTML=stages.join('<span aria-hidden="true">→</span>');
+      }
+      $("stages").onclick=e=>{
+        const b=e.target.closest("button[data-preview]");
+        if(!b) return;
+        const detail=$("editor").querySelectorAll("details")[+b.dataset.preview];
+        detail.open=true;
+        detail.scrollIntoView({block:"nearest"});
+      };
       function edit() {
+        drawDraft();
+        updateDraft();
+        showPicks();
         $("spec").value = JSON.stringify(nodes, null, 2);
         $("editor").innerHTML = nodes
           .map(
@@ -1087,15 +1210,16 @@
               '" data-i="' +
               i +
               '">' +
-              opts(n.worker) +
+              opts(n.worker,n) +
               "</select></div>",
           )
           .join("");
-        let total = nodes.filter((n) => n.worker !== "manual").length;
+        let total = nodes.filter(n=>resolveModel(n.worker,n)!=="manual").length;
+        $("all").selectedIndex=0;
         $("usage").textContent = total
           ? total +
             " model tasks. Each sends the evidence packet and parent reports to its provider. Uses CLI account quota and may incur charges. Review before approving."
-          : "Manual mode · Copy tasks to any session. Or assign Codex and Claude Code above. The final role can return a downloadable project. Generated files are never executed.";
+          : "Manual mode · Copy tasks to any session. Or assign Codex and Claude Code above. The final role can return a downloadable project.";
       }
       $("editor").onchange = (e) => {
         nodes[e.target.dataset.i].worker = e.target.value;
@@ -1103,6 +1227,7 @@
       };
       $("all").onchange = () => {
         if (!$("all").value) return;
+        if (["manual","auto"].includes($("all").value)) $("reviewer").value=$("all").value;
         nodes.forEach(
           (n, i) =>
             (n.worker =
@@ -1112,6 +1237,10 @@
                   : "codex"
                 : $("all").value),
         );
+        if ($("all").value === "mix" && $("kind").value === "Research & implement") {
+          for (const n of nodes) n.worker = ["alternative","reply"].includes(n.id) ? "codex" : "claude";
+          $("reviewer").value = "codex";
+        }
         $("all").selectedIndex = 0;
         edit();
       };
@@ -1123,7 +1252,7 @@
       }
       function previewProject() {
         $("projectPath").textContent = cfg.projects + "/" + $("project").value +
-          " · Created only when you save a bundle.";
+          ($("workspace").value==="yes" ? " · Created on approval." : " · Created only when you save a bundle.");
       }
       function suggestProject() {
         $("project").value = suggestName($("goal").value);
@@ -1134,12 +1263,22 @@
         previewProject();
       };
       $("goal").oninput = () => {
+        if(nodes.length && draftGoal===null) edit(); else updateDraft();
         if (!$("project").dataset.edited) suggestProject();
       };
       $("kind").onchange = () => {
         let k = $("kind").value;
-        nodes = structuredClone(cfg.templates[k]);
-        $("goal").value = cfg.goals[k];
+        draftVersion++;
+        draftGoal=null;
+        nodes = (cfg.templates[k]||[]).map(n=>({...structuredClone(n),worker:"auto"}));
+        const research = k === "Research & implement";
+        $("rounds").value = research ? 1 : -1;
+        $("handoff").value = research ? "on" : "off";
+        $("testing").value = "auto";
+        $("criteria").value = research ? "Compare the implementation against the preregistered baseline and controls. Report failures, uncertainty and reproducible evidence." : "";
+        $("rounds").onchange();
+        $("reviewer").value = "auto";
+        if (!$("goal").value) $("goal").value = cfg.goals[k]||"";
         $("goal").oninput();
         edit();
       };
@@ -1148,12 +1287,27 @@
         $("reviewer").disabled = $("contract").hidden;
       };
       function openDraft(fork = false, baseline = false) {
+        draftVersion++;
+        draftGoal=null;
+        $("planner").value="auto";
+        $("kind").value="";
+        $("goal").value="";
+        $("audit").innerHTML=opts("auto");
+        $("auditCount").value=0;
+        $("interval").value=30;
+        $("seconds").value=fork ? data.controls.seconds : 10;
+        $("limit").value=fork ? data.controls.limit : 20;
+        $("cents").value=fork ? data.controls.cents : 0;
+        $("workspace").value="no";
+        $("workspace").onchange=previewProject;
         $("project").dataset.edited = "";
         const review = fork && data.review;
         $("rounds").value = review ? review.rounds : -1;
-        $("reviewer").innerHTML = opts(review && cfg.live ? review.worker : "manual");
+        $("reviewer").innerHTML = opts(review && cfg.live ? review.worker : "auto");
         $("criteria").value = review ? review.criteria : "";
-        $("testing").value = review && review.testing ? "human" : "auto";
+        $("pyoption").disabled = !cfg.experiments;
+        $("handoff").value = review && review.handoff ? "on" : "off";
+        $("testing").value = review && review.testing ? "human" : review && review.execute && cfg.experiments ? "python" : "auto";
         $("expected").value = review ? JSON.stringify(review.files) : "";
         $("rounds").onchange();
         $("warn").textContent = "";
@@ -1187,36 +1341,49 @@
           if (
             !Array.isArray(v) ||
             !v.every(
-              (n) => n && Array.isArray(n.after) && typeof n.role === "string",
+              (n) => n && Array.isArray(n.after) && typeof n.role === "string" && typeof n.worker === "string",
             )
           )
             throw Error("Expected a task array with dependencies");
           nodes = v;
+          draftGoal=null;
           edit();
           $("warn").textContent = "";
         } catch (e) {
           $("warn").textContent = e.message;
         }
       };
-      $("plan").onclick = async () => {
-        if (
-          !confirm(
-            "Send the goal only to Codex for one planning call using your account?",
-          )
-        )
+      async function generateGraph() {
+        const goal=$("goal").value.trim(), planner=plannerChoice(), version=draftVersion;
+        if(planning) return;
+        if(!goal) {
+          $("warn").textContent="Enter a goal first.";
+          $("goal").focus();
           return;
-        $("plan").disabled = true;
-        $("planhint").textContent = "Planning…";
-        try {
-          nodes = await api("plan", { goal: $("goal").value });
-          edit();
-        } catch (e) {
-          $("warn").textContent = e.message;
-        } finally {
-          $("plan").disabled = false;
-          $("planhint").textContent = "";
         }
-      };
+
+        planning=true;
+        $("plan").disabled=$("start").disabled=true;
+        $("warn").textContent="";
+        updateDraft();
+        try {
+          const graph=await api("plan",{goal,planner});
+          if(version!==draftVersion || goal!==$("goal").value.trim() || !$("draft").open) return;
+          nodes=graph;
+          draftGoal=goal;
+          $("kind").value="";
+          edit();
+          $("graphPreview").scrollIntoView({block:"nearest"});
+        } catch(e) {
+          $("warn").textContent=e.message;
+        } finally {
+          planning=false;
+          $("plan").disabled=$("start").disabled=false;
+          updateDraft();
+        }
+      }
+      $("plan").onclick=generateGraph;
+      $("planner").onchange=()=>{draftVersion++;updateDraft()};
       async function download() {
         let response = await fetch("/api", {
           method: "POST",
@@ -1259,11 +1426,14 @@
             throw Error("Apply JSON before approving the graph.");
           if (!demo && !$("goal").value.trim())
             throw Error("Enter a goal first.");
+          tasks=tasks.map(t=>({...t,worker:resolveModel(t.worker,t)}));
           let calls = tasks.filter((t) => t.worker !== "manual").length;
           const rounds = +$("rounds").value;
           const review = demo || rounds < 0 ? null : {
-            worker: $("reviewer").value, rounds, criteria: $("criteria").value,
+            worker: resolveModel($("reviewer").value), rounds, criteria: $("criteria").value,
             testing: $("testing").value === "human",
+            execute: $("testing").value === "python",
+            handoff: $("handoff").value === "on",
             files: JSON.parse($("expected").value.trim() || "{}")
           };
           let extra = "";
@@ -1272,19 +1442,30 @@
             if (!sink) throw Error("Missing final task");
             if (review.worker !== "manual") calls += rounds + 1;
             if (sink.worker !== "manual") calls += 2 * rounds;
-            extra = " Reviewer: " + review.worker + ". Up to " + rounds +
+            if (review.handoff && sink.worker !== "manual") calls += rounds + 1;
+            extra = (review.handoff ? " Includes up to " + (rounds+1) + " acknowledgments." : "") + " Reviewer: " + review.worker + ". Up to " + rounds +
               " investigations and repairs by " + sink.worker + ".";
           }
+          const controls={workspace:$("workspace").value==="yes",limit:+$("limit").value,
+            cents:+$("cents").value,seconds:+$("seconds").value,audit:resolveModel($("audit").value),
+            count:+$("auditCount").value,interval:+$("interval").value};
+          if(!demo && controls.count){
+            calls+=controls.count;
+            extra+=" Up to "+controls.count+" audits by "+controls.audit+" including source material and all completed report excerpts.";
+          }
+          if(!demo && controls.workspace && !confirm("Create a new Git repository at "+cfg.projects+"/"+$("project").value+" and save task bundles there?")) return;
           if (
             calls &&
             !confirm(
               "Approve up to " +
-                calls +
-                " automatic CLI tasks?" + extra + " The selected providers receive the goal, source packet and parent reports. Account usage may incur charges.",
+                Math.min(calls,controls.limit) +
+                " automatic CLI tasks across " + [...new Set(tasks.map(n=>n.worker))].join(", ") + "?" + extra + " The selected providers receive the goal, source packet and parent reports. Account usage may incur charges.",
             )
           )
             return;
 
+          if (review?.execute && !confirm("Allow generated experiment.py to run on this Mac for up to " +
+              (rounds+1) + " candidates? Each runs in a temporary restricted workspace for up to "+controls.seconds+" seconds. Output goes to review workers. Only approve trusted inputs. This is not a virtual machine.")) return;
           $("start").disabled = true;
           let r = demo
             ? await api("demo")
@@ -1293,7 +1474,7 @@
                 src: $("src").value,
                 nodes: tasks,
                 project: $("project").value,
-                review, confirmed: true,
+                review, controls, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
               });
           id = r;
           last = focusId = detailKey = "";
@@ -1305,24 +1486,23 @@
           $("start").disabled = false;
         }
       }
-      $("start").onclick = () => start(false);
+      $("start").onclick = () => updateDraft() ? generateGraph() : start(false);
       $("demo").onclick = () => start(true);
       async function boot() {
         cfg = await api("init");
         $("mode").textContent = cfg.live
           ? "Local · CLI enabled"
           : "Local · Models off";
-        $("plan").disabled = !cfg.live;
-        $("planhint").textContent = cfg.live
-          ? "Sends goal only"
-          : "CLI disabled";
-        $("kind").innerHTML = Object.keys(cfg.templates)
+        $("planner").innerHTML='<option value="auto">Planner · Auto</option><option value="manual">Local rules</option>'+
+          Object.keys(cfg.installed).filter(k=>cfg.live && cfg.installed[k]).map(k=>'<option value="'+k+'">Planner · '+k+'</option>').join("");
+        $("kind").innerHTML = '<option value="">Dynamic graph</option>'+ Object.keys(cfg.templates)
           .map((k) => "<option>" + k + "</option>")
           .join("");
         $("all").innerHTML =
           '<option value="">Assign all</option>' +
           (cfg.live ? '<option value="mix">Mix providers</option>' : "") +
-          opts("manual");
+          opts("auto").replace(/Auto · [^<]+/,"Auto");
+        $("all").selectedIndex=0;
         if (!(await api("state")).runs.length) {
           $("title").textContent = "What do you want to accomplish?";
           openDraft();

@@ -1,6 +1,6 @@
 # Swarm
 
-Swarm is a local web app for coordinating Claude Code and Codex on one Mac. Give it a goal, choose who does the work, and watch the agents explore different approaches, challenge each other’s findings, and assemble a project you can inspect.
+Swarm is a local web app for coordinating Claude Code, Codex, Antigravity and OpenCode on one Mac. Give it a goal, choose who does the work, and watch the agents explore different approaches, challenge each other’s findings, and assemble a project you can inspect.
 
 ![Swarm dashboard showing parallel research tasks, a red team review and the final memo in the inspector](docs/graph.png)
 
@@ -18,7 +18,7 @@ cd swarm
 
 Choose **Replay fictional demo** to see the scheduler in action without a model account. You can also work manually by copying prompts into a session and pasting the replies back into Swarm.
 
-To use automated workers, sign in to the Claude Code or Codex CLI you want to use. Stop the manual server with Control-C and run the following command.
+To use automated workers, sign in to each CLI you want to use. Stop the manual server with Control-C and run the following command.
 
 ```sh
 ./run --live --open
@@ -32,17 +32,77 @@ This opens [New run](http://127.0.0.1:8765/#new). Starting the server alone make
 
 ![New run form with a reading digest objective, an editable project name and nine roles](docs/goal.png)
 
-1. **Choose a starting point.** Try **Discover & build** for competing approaches, **Hypotheses** for an experiment plan, or **Single task** for a baseline. **Plan with Codex** sends just the goal in one paid-account call and replaces the draft with a proposed graph.
-2. **Supply the material.** Paste notes or attach UTF-8 text files. For the digest, include a few saved articles. Every assigned worker receives the same packet and the reports of its direct predecessors.
-3. **Assign workers.** Expand the roles to inspect instructions. Pick Claude Code, Codex or manual work for each task. You can also mix providers or edit the graph JSON before approval.
-4. **Decide what success means.** For the digest, you might require each claim to cite a supplied article and each disagreement to quote both sides. Enable independent review if you want Swarm to check the result and request repairs.
-5. **Approve and follow the run.** The graph shows which tasks can proceed in parallel. The event log records handoffs, failures and decisions. Pause stops new work. Already running calls may finish and incur charges.
+1. **Enter the outcome.** Add notes or UTF-8 files for the workers. Leave **Dynamic graph** and **Planner · Auto** selected.
+2. **Generate graph.** In live mode this sends just the goal to one installed CLI for a potentially billable planning call. Auto prefers Codex, then Claude Code, Antigravity and OpenCode. Choose **Local rules** for an offline draft. Generating a draft starts no workers.
+3. **Inspect the proposal.** Parallel tasks appear together. Click a node to read its instructions and inputs. Auto resolves each role to a model before approval, or to manual work offline. You can change a worker, edit the graph JSON or regenerate. Changing the goal invalidates a generated graph.
+4. **Approve & run.** Check the resolved providers, task count and optional review settings. Each worker receives the goal, shared packet and reports from its direct predecessors. Pause stops new work. Running calls may finish and incur charges.
+
+A short summary can use one editor. A comparison can use parallel analysts and a decision writer. A prototype is useful only for some goals. For a known workflow you can still select a template instead of generating a graph.
+
+## Pick a model for each job
+
+Open **Model suggestions by task** in the draft to see a recommendation, rationale and provider link for each role. Auto is selected initially. **Assign suggested models** pins the suggestions to the draft. You can override each assignment. Suggestions are a curated starting point based on the role and task text. No model is called to make them.
+
+| Job | Suggested route | Why |
+| --- | --- | --- |
+| Hypotheses and scientific design | Antigravity → [Gemini 4 Carbon High](https://deepmind.google/models/model-cards/gemini-4-carbon/) | Multi-step research and hypothesis exploration |
+| Challenge a proposal or inspect a solution | Codex → [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | Complex code analysis and verification |
+| Implement and repair | Claude Code → [Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview) | Well-scoped implementation and targeted fixes |
+| Extract evidence and prepare briefs | OpenCode → OpenRouter → [Sonnet 4.6](https://www.anthropic.com/news/claude-sonnet-4-6) | Document comprehension and synthesis |
+
+Installed executables are detected locally. Check your account access before approving a route. **Default** uses the CLI’s own model choice. For a custom OpenCode route, enter `opencode:provider/model` in the worker field in graph JSON. OpenRouter is a separate service that receives the prompt for the suggested OpenCode route. Check availability with `agy models` and `opencode models --standalone`.
+
+[Antigravity](https://antigravity.google/docs/cli/headless/) uses `agy` in sandboxed plan mode with slash commands disabled. [OpenCode](https://opencode.ai/docs/cli/commands) uses a private server in plan mode with a deny-all permission override. Both use your local login and may retain session data. Local CLI configurations and plugins can affect behavior.
+
+## Workspace, limits and audits
+
+Open **Workspace, call limits & recurring audits** before starting a run.
+
+- **Git workspace** creates a new repository under `~/Projects/personal` after confirmation. Each published task gets its own directory with the bundle or a text report up to 50,000 characters. Nothing is committed or pushed automatically. You can edit those files. Workers continue to use the SQLite versions, so attach any local changes you want them to see. Existing folders are never reused.
+- **Attempt limit** reserves a slot in SQLite before starting each model CLI, including retries and audits. The dashboard defaults to 20 attempts. At the limit, pending automatic tasks pause until you increase the limit and resume. A limit of zero permits no model attempts in that run. The separately confirmed planning call happens before run creation.
+- **Cost** varies with the model, input and number of internal requests. One CLI invocation can make multiple requests. The optional [Claude Code threshold](https://code.claude.com/docs/en/cli-reference) uses estimated US cents per invocation. It can overshoot and does not cover other workers. Swarm cannot enforce a provider invoice ceiling.
+- **Recurring audits** are off by default. Choose an auditor, interval and maximum count. While the server and run are active, the auditor checks new evidence at most once per interval. It sees the goal, sources and first 4,500 characters of each finished task. Reports appear above the graph and in the export. They cannot grant permissions or change the plan. Cancel future audits from the dashboard. Already dispatched work may finish.
 
 ## Keep the result
 
 Swarm suggests an editable folder name from your goal. Select a completed file bundle, inspect its contents, then choose **Save as project** to create a fresh folder such as `~/Projects/personal/reading-digest`. The parent directory must exist. Swarm refuses to overwrite an existing folder. Saving writes text files only. Inspect any code before running it yourself.
 
 You can also download a ZIP, export the run as JSON or fork its original graph into a new draft. Plain-text replies download as `response.md`. Exports include the source packet, so review them before sharing.
+
+## Research with a reviewer
+
+Choose **Research & implement** to work through a question with an implementer and a reviewer. In live mode, **Mix providers** assigns Claude Code to the implementation and Codex to the rival proposal and reviews. You can change each assignment. The default is manual.
+
+1. Two researchers propose competing approaches independently. The implementer publishes a design request with a prediction, controls, metrics and stopping rule.
+2. The design reviewer replies. The implementer acknowledges the findings, explains any disagreement and records the revised protocol. A reply beginning with `BLOCKED` pauses the run after acknowledgment. Inspect the mailbox before resuming.
+3. The implementer builds the files. Results review and an acknowledgment follow each candidate. Acknowledgment is required even for a pass. A failed check or requested revision sends the evidence and acknowledgment back to the implementer within the approved repair limit.
+
+The dashboard **Mailbox** links the request, reply and acknowledgment for each round. These are the original SQLite task outputs. Publishing a reply automatically releases its dependent tasks. The mailbox survives a restart. Workers get fresh CLI sessions with the relevant handoffs in their prompts.
+
+### Use an existing agent session
+
+Assign the relevant tasks to **manual** and run these commands from the Swarm repository while the server is running. Replace RUN with the ID shown by `runs`. Use `check` at each handoff. A closed external session cannot receive a wake-up.
+
+```sh
+python3 mail.py runs
+python3 mail.py check RUN
+python3 mail.py read RUN request
+python3 mail.py submit RUN request < design.md
+python3 mail.py read RUN reply
+python3 mail.py reply RUN reply < review.md
+python3 mail.py read RUN ack
+python3 mail.py ack RUN ack < disposition.md
+```
+
+Read returns the prompt for a ready manual task or the published output for a completed one. Use the task IDs shown by `check` for later rounds. Results replies use the review JSON below. An acknowledgment is a written disposition. Published messages cannot be overwritten.
+
+### Optional Python experiment on macOS
+
+Under **Before each review**, select **Run experiment.py locally** and approve execution separately. This authorizes one generated program per valid candidate, including revisions. The default file checks execute nothing. For sensitive or unfamiliar inputs use human testing instead.
+
+The runner stages a fresh copy of the candidate files, starts an isolated Python interpreter without site packages, and applies a macOS sandbox profile before loading the entry point. The profile permits reading the workspace and Python library, and denies network access, child processes and filesystem writes. The default wall time is ten seconds. You can approve up to one hour per candidate. CPU time is capped at half the wall limit and captured output at 32 KiB. Select the running experiment to stop it. This is a local process with no hard memory budget or VM isolation.
+
+Use small offline experiments. Print observations and baseline values and exit nonzero on failed checks. Missing entry points, empty output, timeouts and nonzero exits veto acceptance. Reviewers receive the log. A successful exit alone cannot establish the scientific result. Temporary files disappear after the experiment. The candidate and log remain in SQLite.
 
 ## How review and repair work
 
@@ -69,8 +129,8 @@ Use `pass` or `revise` and include evidence. The investigation question is optio
 ## Local operation and limits
 
 - **Storage.** One Python process serves the dashboard on IPv4 loopback. SQLite stores runs, messages, artifacts and events as unencrypted text in `.local/state.db`. Set `SWARM_HOME` to change the state directory or `PORT` to change the port. Keep the server local.
-- **Model access.** Each automatic task starts a fresh CLI in a temporary directory. Claude Code gets an empty tool list and Codex uses a read-only sandbox. Only supply data you can share with the selected providers. Swarm does not autonomously browse, edit existing repositories or execute generated projects.
-- **Capacity.** Three workers share the queue. A graph has up to 20 tasks and one final output. Review reserves one task plus three per possible repair and one per candidate for human tests when enabled. Reviewed graphs reserve IDs beginning with `swarm_`. Source packets are limited to 40,000 characters and replies to 64,000. Bundles support up to 20 text files totaling 50,000 characters.
+- **Model access.** Each automatic task starts a fresh CLI in a temporary directory. Claude Code gets an empty tool list and Codex uses a read-only sandbox. Only supply data you can share with the selected providers. Swarm does not autonomously browse, edit existing repositories or execute generated projects outside the explicitly approved experiment step.
+- **Capacity.** Three workers share the queue. A graph has up to 20 tasks and one final output. Review reserves one task plus three per possible repair plus one per candidate for each enabled test and acknowledgment step. Reviewed graphs reserve IDs beginning with `swarm_`. Source packets are limited to 40,000 characters and replies to 64,000. Bundles support up to 20 text files totaling 50,000 characters.
 - **Recovery and cost.** Live calls use CLI account quota. There is no dollar cap. Restarting pauses active runs and marks interrupted workers as failed. Refresh the browser after restarting. Check prior attempts before retrying. Each task allows three total attempts.
 
 ## Development

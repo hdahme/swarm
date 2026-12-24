@@ -1,5 +1,8 @@
+import controls, providers
 import re
 import review
+import plans
+import experiment
 import sqlite3, threading, time, json, subprocess, tempfile, os, sys, secrets, shutil, signal, fcntl
 from pathlib import Path
 from contextlib import contextmanager
@@ -56,6 +59,7 @@ def init():
         )
         c.execute("create table if not exists projects(r text primary key,name text)")
         c.execute("create table if not exists reviews(r text primary key,config text)")
+        controls.init(c)
         for row in c.execute("select r,k from tasks where state='running'").fetchall():
             event(c, *row, "interrupted", "Check previous attempt before retrying")
         c.execute(
@@ -73,7 +77,10 @@ def project_path(name):
 
 
 def save_project(name, text):
-    target = project_path(name)
+    return write_bundle(project_path(name), text)
+
+
+def write_bundle(target, text):
     bundle = parse(text)
     if not bundle:
         raise ValueError("Select a valid file bundle.")
@@ -93,7 +100,9 @@ def save_project(name, text):
     return str(target)
 
 
-def create(goal, src, nodes, mode="custom", evaluation=None, project=None):
+def create(
+    goal, src, nodes, mode="custom", evaluation=None, project=None, settings=None
+):
     if mode == "demo":
         goal, src, nodes = GOALS["Diligence"], SAMPLE, template("Diligence")
     if (
@@ -123,11 +132,22 @@ def create(goal, src, nodes, mode="custom", evaluation=None, project=None):
             "insert into runs values(?,?,?,?,?,?)",
             (r, goal, src, mode, "active", time.time()),
         )
+        cfg = controls.configure(c, r, settings if settings is not None else {})
+        if cfg["count"] and not LIVE:
+            raise ValueError("Scheduled audits require live mode")
         if project:
             project_path(project)
             c.execute("insert into projects values(?,?)", (r, project))
         event(c, r, "", "approved", str(len(nodes)) + " tasks")
         if policy:
+            if policy["execute"]:
+                event(
+                    c,
+                    r,
+                    "",
+                    "Python execution approved",
+                    f"Up to {policy['rounds'] + 1} candidates",
+                )
             c.execute("insert into reviews values(?,?)", (r, json.dumps(policy)))
             event(
                 c,
@@ -143,6 +163,32 @@ def create(goal, src, nodes, mode="custom", evaluation=None, project=None):
             )
             if not n["after"]:
                 event(c, r, n["id"], "ready")
+        if cfg["workspace"]:
+            path = project_path(project)
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError(
+                    "Workspace exists. Choose a new project name."
+                ) from None
+            try:
+                subprocess.run(
+                    ["/usr/bin/git", "init", "-q", "--template="],
+                    cwd=path,
+                    env={
+                        "PATH": "/usr/bin:/bin",
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_CONFIG_GLOBAL": "/dev/null",
+                    },
+                    check=True,
+                    timeout=10,
+                )
+            except Exception:
+                shutil.rmtree(path)
+                raise
+            cfg.update(path=str(path), inode=path.stat().st_ino)
+            controls.save(c, r, cfg)
+            event(c, r, "", "workspace created", str(path))
     return r
 
 
@@ -167,6 +213,15 @@ def prompt(c, r, k):
             "\nAcceptance criteria and file expectations (null means required): "
             + json.dumps({key: policy[key] for key in ("criteria", "files")})
         )
+        if policy.get("execute"):
+            seconds = controls.get(c, r)["seconds"]
+            context += f"\nInclude experiment.py in every candidate. It must run offline with Python standard library only, read local fixtures, write no files, print measured results and baseline, and exit nonzero on failed checks. Wall limit {seconds} seconds, CPU limit {max(5, seconds // 2)} seconds. Output under 32 KiB."
+        if policy.get("handoff") and k.startswith("swarm_"):
+            for key, output in c.execute(
+                "select k,output from tasks where r=? and k in ('request','ack') and state='done'",
+                (r,),
+            ):
+                evidence[key] = output
         if k.startswith("swarm_"):
             artifact = k == policy["candidate"]
             context += "\nMost recent bundle failures: " + json.dumps(policy["checks"])
@@ -190,6 +245,10 @@ def prompt(c, r, k):
 
 def claim():
     with db() as c:
+        if LIVE:
+            scheduled = controls.audit(c, event)
+            if scheduled:
+                return scheduled
         row = c.execute("""select t.*,runs.mode from tasks t join runs on t.r=runs.id
         where runs.state='active' and t.state='ready' and (runs.mode='demo' or json_extract(spec,'$.worker')!='manual')
         order by runs.created,t.rowid limit 1""").fetchone()
@@ -197,11 +256,19 @@ def claim():
             return
         r, k = row["r"], row["k"]
         n = json.loads(row["spec"])
+        if row["mode"] != "demo" and n["worker"] != "experiment":
+            if not LIVE or not controls.reserve(c, r, event):
+                return
         c.execute(
             "update tasks set state='running',attempt=attempt+1 where r=? and k=?",
             (r, k),
         )
         event(c, r, k, "started", threading.current_thread().name)
+        if n["worker"] == "experiment":
+            candidate = c.execute(
+                "select output from tasks where r=? and k=?", (r, n["after"][0])
+            ).fetchone()[0]
+            return r, k, row["mode"], n["worker"], candidate
         return r, k, row["mode"], n["worker"], prompt(c, r, k)
 
 
@@ -215,7 +282,44 @@ def finish(c, r, k, text, fail=False):
     event(c, r, k, "failed" if fail else "published", text[:400] if fail else "")
     if fail:
         return
+    if k == "ack":
+        reply = c.execute(
+            "select output from tasks where r=? and k='reply' and state='done'", (r,)
+        ).fetchone()
+        if (
+            reply
+            and c.execute(
+                "select 1 from inbox where r=? and k='ack' and sender='reply'", (r,)
+            ).fetchone()
+        ):
+            event(c, r, k, "acknowledged", "reply")
+            if reply[0].strip().upper().startswith("BLOCKED"):
+                c.execute("update runs set state='paused' where id=?", (r,))
+                event(
+                    c,
+                    r,
+                    k,
+                    "blocked",
+                    "Review design and acknowledgment before resuming implementation.",
+                )
     review.advance(c, r, k, text, event)
+    cfg = controls.get(c, r)
+    if cfg["workspace"]:
+        path = Path(cfg["path"])
+        try:
+            if path.is_symlink() or path.stat().st_ino != cfg["inode"]:
+                raise ValueError("Workspace moved or replaced")
+            snapshot = (
+                text
+                if parse(text)
+                else json.dumps({"summary": k, "files": {"report.md": text}})
+            )
+            if parse(snapshot):
+                event(c, r, k, "snapshot", write_bundle(path / k, snapshot))
+            else:
+                event(c, r, k, "snapshot skipped", "Report exceeds bundle limit")
+        except (OSError, ValueError) as exc:
+            event(c, r, k, "snapshot skipped", str(exc)[:250])
     for row in c.execute(
         "select k,spec from tasks where r=? and state='waiting'", (r,)
     ).fetchall():
@@ -237,39 +341,18 @@ def finish(c, r, k, text, fail=False):
         event(c, r, "", "complete")
 
 
-def invoke(w, msg):
-    if not LIVE or w not in ("codex", "claude"):
+def invoke(w, msg, cents=0):
+    if not LIVE or not providers.valid(w) or w == "manual":
         raise ValueError("Model unavailable")
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "reply"
-        args = (
-            [
-                executable(w),
-                "exec",
-                "--ephemeral",
-                "--ignore-user-config",
-                "--sandbox",
-                "read-only",
-                "--skip-git-repo-check",
-                "-o",
-                str(out),
-                "-",
-            ]
-            if w == "codex"
-            else [
-                executable(w),
-                "-p",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--no-session-persistence",
-            ]
-        )
         env = {
             k: v
             for k, v in os.environ.items()
             if k in ("HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM", "SHELL")
         }
+        binary = executable(providers.BIN[w.split(":")[0]])
+        args, msg = providers.prepare(w, binary, out, msg, env, cents)
         p = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
@@ -288,7 +371,7 @@ def invoke(w, msg):
             raise ValueError("Model timed out after 8 minutes")
         if p.returncode:
             raise ValueError(f"{w} exited {p.returncode}. Check CLI login and limits.")
-        return (out.read_text() if w == "codex" else stdout).strip()
+        return providers.decode(w, out, stdout)
 
 
 def work():
@@ -299,16 +382,35 @@ def work():
             continue
         r, k, m, w, q = job
         try:
-            if m == "demo":
+            with db() as c:
+                cfg = controls.get(c, r)
+            if w == "experiment":
+                result = experiment.run(q, cfg["seconds"], (r, k))
+            elif m == "demo":
                 time.sleep(1.5)
                 result = DEMO[k]
             else:
-                result = invoke(w, q)
-            with db() as c:
-                finish(c, r, k, result)
+                result = invoke(w, q, cfg["cents"])
+            if m == "audit":
+                with db() as c:
+                    audit_result(c, r, k, result, "done")
+            else:
+                with db() as c:
+                    finish(c, r, k, result)
         except Exception as e:
             with db() as c:
-                finish(c, r, k, str(e)[:400] or "Worker error", True)
+                if m == "audit":
+                    audit_result(c, r, k, str(e)[:400], "failed")
+                else:
+                    finish(c, r, k, str(e)[:400] or "Worker error", True)
+
+
+def audit_result(c, r, seq, report, status):
+    c.execute(
+        "update audits set state=?,report=? where r=? and seq=?",
+        (status, report[:16000], r, seq),
+    )
+    event(c, r, "", "audit " + status, str(seq))
 
 
 def state(r):
@@ -342,6 +444,14 @@ def state(r):
         row = c.execute("select config from reviews where r=?", (r,)).fetchone()
         policy = json.loads(row[0]) if row else None
         return dict(
+            controls=controls.get(c, r),
+            audits=[
+                dict(x)
+                for x in c.execute(
+                    "select * from audits where r=? order by seq desc", (r,)
+                )
+            ],
+            mailbox=review.threads(tasks, policy),
             review=policy,
             comparisons=review.compare(c, a, policy) if policy else [],
             runs=runs,
@@ -362,6 +472,12 @@ def api(d):
     k = d.get("k")
     if op == "init":
         return dict(
+            cards=providers.CARDS,
+            installed={
+                key: os.access(executable(binary), os.X_OK)
+                for key, binary in providers.BIN.items()
+            },
+            experiments=experiment.available(),
             projects=str(PROJECTS),
             live=LIVE,
             templates={g: template(g) for g in GOALS},
@@ -398,27 +514,61 @@ def api(d):
     ):
         raise ValueError("Confirm model use first.")
     if op == "start":
+        settings = d.get("controls", {})
+        if not isinstance(settings, dict):
+            raise ValueError("Invalid settings")
+        if settings.get("count") and d.get("confirmed") is not True:
+            raise ValueError("Approve audits first")
+        if settings.get("workspace") and d.get("approve_workspace") is not True:
+            raise ValueError("Approve workspace creation first")
+        if (d.get("review") or {}).get("execute") and d.get(
+            "approve_execution"
+        ) is not True:
+            raise ValueError("Approve Python execution for this run first.")
         return create(
             d["goal"],
             d["src"],
             d["nodes"],
             evaluation=d.get("review"),
             project=d.get("project"),
+            settings=settings,
         )
     if op == "plan":
         if not isinstance(d["goal"], str) or not 1 <= len(d["goal"]) <= 500:
             raise ValueError("Enter a goal")
-        msg = (
-            "As the Swarm planner, produce the smallest useful graph for any goal (1–12 tasks). For an open-ended goal use independent solution discovery before selecting any method, and include a critique, prototype and final assembly. For a simple goal use one task. End with an actual deliverable appropriate to the request. Task IDs build and deliver produce text file bundles. Avoid hardcoding a specific industry or assuming any solution. No tools or actions. Return ONLY JSON array, one final sink, IDs lowercase slugs, keys exactly id,role,task,after (list of parent IDs),worker (always manual). Allow parallel work and independent critique. No external research. Example: "
-            + json.dumps(template("Hypotheses"))
-            + " Goal: "
-            + d["goal"]
-        )
-        v = invoke("codex", msg)
-        nodes = validate(json.loads(v[v.index("[") : v.rindex("]") + 1]))
-        return [dict(n, worker="manual") for n in nodes]
+        goal = d["goal"].strip()
+        if not goal:
+            raise ValueError("Enter a goal")
+        planner = d.get("planner", "codex" if LIVE else "manual")
+        if planner == "manual":
+            return plans.local_plan(goal)
+        if planner not in providers.BIN or not LIVE:
+            raise ValueError("Select an available planning CLI or use local planning")
+        v = invoke(planner, plans.planning_prompt(goal))
+        return plans.draft(json.loads(v[v.index("[") : v.rindex("]") + 1]))
     with db() as c:
         a = c.execute("select * from runs where id=?", (r,)).fetchone()
+        if op == "stop_experiment":
+            return experiment.stop((r, k))
+        if op == "cancel_audits":
+            cfg = controls.get(c, r)
+            cfg["count"] = 0
+            controls.save(c, r, cfg)
+            event(c, r, "", "future audits canceled")
+            return True
+        if op == "raise_limit":
+            cfg = controls.get(c, r)
+            limit = d.get("limit")
+            if (
+                d.get("confirmed") is not True
+                or type(limit) is not int
+                or not cfg["limit"] < limit <= 100
+            ):
+                raise ValueError("Approve a larger call limit, up to 100")
+            cfg["limit"] = limit
+            controls.save(c, r, cfg)
+            event(c, r, "", "call limit increased", str(limit))
+            return True
         if op in ("pause", "resume") and a["state"] == (
             "active" if op == "pause" else "paused"
         ):
@@ -427,7 +577,7 @@ def api(d):
                 and not LIVE
                 and a["mode"] != "demo"
                 and c.execute(
-                    "select 1 from tasks where r=? and state!='done' and json_extract(spec,'$.worker')!='manual'",
+                    "select 1 from tasks where r=? and state!='done' and json_extract(spec,'$.worker') not in ('manual','experiment')",
                     (r,),
                 ).fetchone()
             ):
@@ -448,7 +598,12 @@ def api(d):
             ):
                 finish(c, r, k, d["text"])
                 return True
-            if op == "retry" and a["mode"] != "demo" and not LIVE:
+            if (
+                op == "retry"
+                and a["mode"] != "demo"
+                and not LIVE
+                and json.loads(t["spec"])["worker"] != "experiment"
+            ):
                 raise ValueError("Restart with --live to retry")
             if op == "retry" and t["state"] == "failed" and t["attempt"] < 3:
                 c.execute(
@@ -549,6 +704,8 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+            finally:
+                experiment.stop_all()
 
 
 if __name__ == "__main__":
