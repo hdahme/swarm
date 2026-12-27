@@ -112,6 +112,8 @@ def advance(c, r, k, text, event):
     if k == candidate:
         p["latest"] = k
         p["checks"] = check(text, p["files"])
+        if p.get("target") and json.loads(text)["summary"] == "blocked":
+            p["checks"].append("Engineering blocked")
         event(c, r, k, "bundle checks", ", ".join(p["checks"]) or "passed")
         if p.get("execute") and not p["checks"]:
             p["status"] = "experiment"
@@ -151,7 +153,14 @@ def advance(c, r, k, text, event):
             dict(
                 id=judge,
                 role=f"Independent review {i}",
-                task=JUDGE,
+                task=(
+                    JUDGE.replace(
+                        "actual candidate files",
+                        "engineering report and test evidence. You cannot inspect the repository. Require concrete checks and assess the report",
+                    )
+                    if p.get("target")
+                    else JUDGE
+                ),
                 after=[candidate, test] if k == test else [candidate],
                 worker=p["worker"],
             )
@@ -187,7 +196,7 @@ def advance(c, r, k, text, event):
             event(c, r, k, result["decision"], result["evidence"][:500])
         if result["decision"] == "pass" and not p["checks"]:
             p["status"] = "passed"
-        elif i >= p["rounds"]:
+        elif i >= p["rounds"] or "Engineering blocked" in p["checks"]:
             p["status"] = "unresolved"
         else:
             i += 1
@@ -217,7 +226,7 @@ def advance(c, r, k, text, event):
                     role=f"Revision {i}",
                     task="Resolve review findings and failed checks. Return the complete corrected bundle, preserving unaffected files.",
                     after=deps,
-                    worker=p["author"],
+                    worker="t3" if p.get("target") else p["author"],
                 )
             )
         event(c, r, k, p["status"])

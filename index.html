@@ -607,6 +607,11 @@
         <select id="planner" aria-label="Planner"></select>
         <small id="planhint"></small>
       </div>
+      <div id="commission" hidden>
+        <label for="t3Target">Engineering destination · local T3 server</label>
+        <input id="t3Target" placeholder="Paste a dedicated T3 thread link or ID" autocomplete="off">
+        <small>After the brief, T3 edits the thread’s project and returns test evidence to Swarm. Use an idle thread with suitable permissions. Requires --live, review and acknowledgments. Leave expected files empty.</small>
+      </div>
       <div id="graphPreview" hidden>
       <div class="row spread">
         <label>Proposed graph</label>
@@ -910,6 +915,7 @@
               esc(n.output || "Awaiting output.") +
               "</p>") +
           (n.state === "running" && n.worker === "experiment" ? btn("Stop experiment","stop_experiment") : "") +
+          (data.run.state==="active" && n.state==="failed" && n.worker==="t3" && data.events.some(e=>e.k===n.id && e.t==="dispatching") ? btn("Import T3 result","recover_t3") : "") +
           (data.run.state==="active" && n.state === "failed" && n.attempt < 3
             ? btn("Retry worker", "retry")
             : "") +
@@ -1054,7 +1060,7 @@
           (review.latest ? 'Latest candidate' : 'Final task') + '</button>' +
           (review.status === "awaiting tests" ? '<button data-node="swarm_test_' + review.iteration + '">Record tests</button>' : '') +
           btn("Single-task comparison", "baseline") + '</div><p class="copy">' +
-          esc(review.criteria) + '</p>' +
+          (review.target ? 'T3 · '+esc(review.target)+'<br>' : '') + esc(review.criteria) + '</p>' +
           (review.checks.length ? '<p class="copy">Last checked bundle · ' + esc(review.checks.join(", ")) + '</p>' : '') +
           '<details><summary>Compare runs with the same inputs and review settings</summary>' +
           data.comparisons.map(x => '<p><button data-run="' + x.id + '">' + x.id +
@@ -1146,9 +1152,21 @@
         }
         let a = b.dataset.act;
         if (!a) return;
+        if(a==="recover_t3"){
+          const raw=prompt("Paste the T3 result JSON for "+id+"/"+focusId+". This publishes it to Swarm for review.");
+          if(raw) {
+            try { act(a,{result:JSON.parse(raw)}); }
+            catch { $("alerts").textContent="Invalid result JSON."; }
+          }
+          return;
+        }
+        if(a==="retry" && data.tasks.find(t=>t.id===focusId)?.worker==="t3"){
+          if(confirm("Check the T3 thread first. Resending can duplicate edits and charges. Dispatch again?")) act(a,{approve_t3:true});
+          return;
+        }
         if(a==="recover"){
-          const retry=data.tasks.filter(t=>data.checkpoint.interrupted.includes(t.id)&&t.attempt<3);
-          if(!retry.length){$("alerts").textContent="Interrupted tasks reached their attempt limit.";return}
+          const retry=data.tasks.filter(t=>data.checkpoint.interrupted.includes(t.id)&&t.attempt<3&&t.worker!=="t3");
+          if(!retry.length){$("alerts").textContent="Resume normally and inspect interrupted T3 tasks individually. Other tasks may have reached their attempt limit.";return}
           if(confirm("Resume and restart "+retry.map(t=>t.role+" ("+t.worker+")").join(", ")+"? Check for earlier work first. This may repeat charges or experiments. Completed tasks stay saved.")) act("resume",{retry_interrupted:true});
           return;
         }
@@ -1248,7 +1266,14 @@
           return '<p><b>'+esc(n.role)+'</b> · <a target="_blank" rel="noreferrer" href="'+esc(c.url)+'">'+esc(c.label)+'</a><br><small>'+esc(c.why)+'</small></p>';
         }).join("");
       }
+      const commissioning = () => $("kind").value === "Research & commission engineering";
       function updateDraft() {
+        $("commission").hidden = !commissioning();
+        $("handoff").options[1].textContent=commissioning()?"Require Swarm acknowledgment after each review":"Require implementer acknowledgment after each review";
+        $("testing").options[0].textContent=commissioning()?"Check engineering report":"Check files automatically";
+        $("contract").querySelector(".notice").textContent=commissioning()?
+          "Each revision goes to T3. Swarm reviews reported evidence and cannot independently inspect the checkout." :
+          "Each repair uses the final worker for an optional investigation and a full revision, followed by a fresh review. Reviewers see the candidate and sources. Local Python execution requires separate approval.";
         const pending=!nodes.length || (draftGoal!==null && draftGoal!==$("goal").value.trim());
         $("graphPreview").hidden=pending;
         $("start").textContent=planning ? "Generating…" : pending ? "Generate graph" : "Approve & run";
@@ -1360,7 +1385,8 @@
         draftVersion++;
         draftGoal=null;
         nodes = (cfg.templates[k]||[]).map(n=>({...structuredClone(n),worker:"auto"}));
-        const research = k === "Research & implement";
+        const research = k === "Research & implement" || commissioning();
+        if (commissioning()) $("expected").value = "";
         $("rounds").value = research ? 1 : -1;
         $("handoff").value = research ? "on" : "off";
         $("testing").value = "auto";
@@ -1391,6 +1417,11 @@
         $("workspace").onchange=previewProject;
         $("project").dataset.edited = "";
         const review = fork && data.review;
+        $("t3Target").value = "";
+        if (review?.target && !baseline) {
+          $("kind").value="Research & commission engineering";
+          $("t3Target").value=review.target;
+        }
         $("rounds").value = review ? review.rounds : -1;
         $("reviewer").innerHTML = opts(review && cfg.live ? review.worker : "auto");
         $("criteria").value = review ? review.criteria : "";
@@ -1404,7 +1435,7 @@
         $("src").value = "";
         if (fork) {
           nodes = baseline ? structuredClone(cfg.templates["Single task"]) :
-            data.tasks.filter(t => !review || !t.id.startsWith("swarm_")).map(({ id, role, task, after, worker }) => ({
+            data.tasks.filter(t => (!review || !t.id.startsWith("swarm_")) && t.worker!=="t3").map(({ id, role, task, after, worker }) => ({
             id,
             role,
             task,
@@ -1535,6 +1566,15 @@
             extra = (review.handoff ? " Includes up to " + (rounds+1) + " acknowledgments." : "") + " Reviewer: " + review.worker + ". Up to " + rounds +
               " investigations and repairs by " + sink.worker + ".";
           }
+          const target = !demo && commissioning() ? $("t3Target").value.trim() : null;
+          if (target !== null) {
+            if (!cfg.live || !target || !review?.handoff || review.execute || Object.keys(review.files).length)
+              throw Error("Commissioning requires --live, a T3 destination, review with acknowledgments, and no Python or expected files.");
+            calls += rounds+1;
+            if (tasks.find(n=>n.id==="ack")?.worker !== "manual") calls -= rounds;
+            extra = " T3 handles implementation and up to "+rounds+" revisions. Swarm handles research, reviews and acknowledgments.";
+            if (!confirm("Allow up to "+(rounds+1)+" engineering requests to "+target+"? T3 can edit files using that thread’s permissions. The goal, criteria, brief and revision evidence go to T3. Only approve trusted inputs.")) return;
+          }
           const controls={workspace:$("workspace").value==="yes",limit:+$("limit").value,
             cents:+$("cents").value,seconds:+$("seconds").value,audit:resolveModel($("audit").value),
             count:+$("auditCount").value,interval:+$("interval").value};
@@ -1563,7 +1603,7 @@
                 src: $("src").value,
                 nodes: tasks,
                 project: $("project").value,
-                review, controls, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
+                review, controls, target, approve_t3:!!target, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
               });
           id = r;
           last = focusId = detailKey = "";

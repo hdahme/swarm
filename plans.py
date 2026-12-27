@@ -187,8 +187,12 @@ def validate(nodes, *, internal=False):
         for k, size in [("role", 60), ("task", 2500)]:
             if not isinstance(n[k], str) or not n[k].strip() or len(n[k]) > size:
                 raise ValueError("Invalid " + k)
-        if not providers.valid(n["worker"]) and not (
-            internal and n["worker"] == "experiment" and i.startswith("swarm_test_")
+        if (
+            not providers.valid(n["worker"])
+            and not (internal and n["worker"] == "t3")
+            and not (
+                internal and n["worker"] == "experiment" and i.startswith("swarm_test_")
+            )
         ):
             raise ValueError("Unknown worker.")
         a = n["after"]
@@ -358,6 +362,18 @@ TEMPLATES[RESEARCH] = [
     ),
 ]
 GOALS[RESEARCH] = ""
+COMMISSION = "Research & commission engineering"
+TEMPLATES[COMMISSION] = TEMPLATES[RESEARCH][:4] + [
+    (
+        "ack",
+        "Engineering brief",
+        "Acknowledge the review. Write a self-contained brief with scope, constraints, "
+        "baseline, acceptance tests and unresolved risks. Include necessary facts only. "
+        "Do not implement. This brief goes to T3.",
+        ["request", "reply"],
+    ),
+]
+GOALS[COMMISSION] = ""
 
 
 def planning_prompt(goal):

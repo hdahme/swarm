@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "status", "changes", "checks", "limitations"],
+  "properties": {
+    "request_id": {"type": "string"},
+    "status": {"type": "string", "enum": ["ready", "blocked"]},
+    "changes": {"type": "string"},
+    "checks": {"type": "string"},
+    "limitations": {"type": "string"}
+  }
+}

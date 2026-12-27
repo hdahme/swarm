@@ -69,6 +69,20 @@ Swarm suggests an editable folder name from your goal. Select a completed file b
 
 You can also download a ZIP, export the run as JSON or fork its original graph into a new draft. Plain-text replies download as `response.md`. Exports include the source packet, so review them before sharing.
 
+## Commission engineering in T3 Code
+
+Run Swarm on the machine that hosts the checkout and T3 server. The bridge uses the local `t3` CLI. Each Swarm installation keeps its own research history.
+
+1. In T3, open a dedicated thread in the intended project. Confirm its working directory and permissions. Copy the thread link. Use a CLI with `t3 thread show --json` and `t3 thread send --wait --json --output-schema` support.
+2. Start Swarm with `./run --live --open` and choose **Research & commission engineering**. Paste the thread link or ID. Describe the repo, goal and constraints explicitly. Swarm researchers only see the supplied materials.
+3. Set acceptance criteria and a repair limit. Keep acknowledgments on, leave expected files empty and choose report checks or human testing. Approve the destination and model usage. Select a manual Engineering brief worker if you want to write or inspect the brief before sending it.
+4. Swarm sends the goal, criteria and reviewed brief to T3. Revisions include prior evidence and review findings. T3 edits the thread’s checkout. Swarm saves an engineering report and reviews its claims. Use human testing for independent verification. A blocked report ends the review as unresolved.
+5. For Android monitoring, pair the [T3 mobile app](https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md#mobile-app) with that machine’s server. The engineering thread appears in T3. Research, budgets and reviews stay in the local Swarm dashboard.
+
+Use trusted inputs. The prompt restricts work to local changes and testing. T3 permissions determine what the agent can actually do. Avoid interacting with the destination during dispatch because checking thread state and sending are separate CLI operations. Swarm serializes T3 deliveries and rechecks busy threads every 30 seconds. Pausing stops future dispatches. Work already sent may continue in T3.
+
+If the CLI times out after two hours, needs input or loses the reply, inspect the thread before retrying. After a restart, resume the run and select the failed task. **Import T3 result** accepts the structured result with the matching request ID. **Retry worker** explicitly authorizes another delivery and may repeat edits or charges. Bulk recovery skips T3 tasks.
+
 ## Research with a reviewer
 
 Choose **Research & implement** to work through a question with an implementer and a reviewer. In live mode, **Mix providers** assigns Claude Code to the implementation and Codex to the rival proposal and reviews. You can change each assignment. The default is manual.

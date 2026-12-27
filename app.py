@@ -1,3 +1,4 @@
+import engineering
 import checkpoints
 import controls, providers
 import re
@@ -62,6 +63,9 @@ def init():
         )
         c.execute("create table if not exists projects(r text primary key,name text)")
         c.execute("create table if not exists reviews(r text primary key,config text)")
+        c.execute(
+            "create table if not exists dispatch_queue(r text, k text, due real, primary key(r,k))"
+        )
         controls.init(c)
         checkpoints.init(c)
         active = [r for (r,) in c.execute("select id from runs where state='active'")]
@@ -128,7 +132,14 @@ def write_bundle(target, text):
 
 
 def create(
-    goal, src, nodes, mode="custom", evaluation=None, project=None, settings=None
+    goal,
+    src,
+    nodes,
+    mode="custom",
+    evaluation=None,
+    project=None,
+    settings=None,
+    target=None,
 ):
     if mode == "demo":
         goal, src, nodes = GOALS["Diligence"], SAMPLE, template("Diligence")
@@ -153,6 +164,32 @@ def create(
         raise ValueError(
             "Live models are off. Use manual workers or restart with --live."
         )
+    if target is not None:
+        engineering.destination(target)
+        if (
+            not LIVE
+            or not policy
+            or policy["original"] != "ack"
+            or policy["execute"]
+            or policy["files"]
+            or not policy["handoff"]
+            or {n["id"]: n["after"] for n in nodes}
+            != {n["id"]: n["after"] for n in template(plans.COMMISSION)}
+        ):
+            raise ValueError(
+                "Use the live commissioning graph with review, acknowledgment and no Python or expected files"
+            )
+        nodes = nodes + [
+            dict(
+                id="deliver",
+                role="T3 engineering",
+                task="Implement the approved brief and return test evidence.",
+                worker="t3",
+                after=["ack"],
+            )
+        ]
+        policy.update(target=target, candidate="deliver", original="deliver")
+        review.policy(nodes, evaluation)  # Include the dispatch in the graph budget.
     r = secrets.token_hex(6)
     with db() as c:
         c.execute(
@@ -276,21 +313,41 @@ def claim():
             scheduled = controls.audit(c, event)
             if scheduled:
                 return scheduled
-        row = c.execute("""select t.*,runs.mode from tasks t join runs on t.r=runs.id
+        row = c.execute(
+            """select t.*,runs.mode from tasks t join runs on t.r=runs.id
         where runs.state='active' and t.state='ready' and (runs.mode='demo' or json_extract(spec,'$.worker')!='manual')
-        order by runs.created,t.rowid limit 1""").fetchone()
+        and not exists (select 1 from dispatch_queue q where q.r=t.r and q.k=t.k and q.due>?)
+        and (json_extract(spec,'$.worker')!='t3' or not exists
+             (select 1 from tasks x where x.state='running' and json_extract(x.spec,'$.worker')='t3'))
+        order by runs.created,t.rowid limit 1""",
+            (time.time(),),
+        ).fetchone()
         if not row:
             return
         r, k = row["r"], row["k"]
         n = json.loads(row["spec"])
-        if row["mode"] != "demo" and n["worker"] != "experiment":
+        if n["worker"] == "t3" and not LIVE:
+            return
+        if row["mode"] != "demo" and n["worker"] not in ("experiment", "t3"):
             if not LIVE or not controls.reserve(c, r, event):
                 return
         c.execute(
             "update tasks set state='running',attempt=attempt+1 where r=? and k=?",
             (r, k),
         )
-        event(c, r, k, "started", threading.current_thread().name)
+        if n["worker"] != "t3":
+            event(c, r, k, "started", threading.current_thread().name)
+        if n["worker"] == "t3":
+            policy = json.loads(
+                c.execute("select config from reviews where r=?", (r,)).fetchone()[0]
+            )
+            return (
+                r,
+                k,
+                row["mode"],
+                "t3",
+                (policy["target"], engineering.request(c, r, k, policy, n)),
+            )
         if n["worker"] == "experiment":
             candidate = c.execute(
                 "select output from tasks where r=? and k=?", (r, n["after"][0])
@@ -402,6 +459,54 @@ def invoke(w, msg, cents=0):
         return providers.decode(w, out, stdout)
 
 
+def dispatch(r, k, payload):
+    target, message = payload
+    binary = executable("t3")
+    try:
+        key = engineering.inspect(binary, target)
+    except engineering.Busy:
+        with db() as c:
+            if not c.execute(
+                "select 1 from dispatch_queue where r=? and k=?", (r, k)
+            ).fetchone():
+                event(c, r, k, "waiting for idle T3 thread", target)
+            c.execute(
+                "insert or replace into dispatch_queue values(?,?,?)",
+                (r, k, time.time() + 30),
+            )
+            c.execute(
+                "update tasks set state='ready',attempt=attempt-1 where r=? and k=?",
+                (r, k),
+            )
+        return
+    with db() as c:
+        c.execute("delete from dispatch_queue where r=? and k=?", (r, k))
+        last = c.execute(
+            "select t from events where r=? and k=? and t in ('dispatching','retry authorized') order by seq desc limit 1",
+            (r, k),
+        ).fetchone()
+        if last and last[0] == "dispatching":
+            raise ValueError(
+                "Already dispatched. Check T3 before authorizing another delivery."
+            )
+        if c.execute("select state from runs where id=?", (r,)).fetchone()[
+            0
+        ] != "active" or not controls.reserve(c, r, event):
+            c.execute(
+                "update tasks set state='ready',attempt=attempt-1 where r=? and k=?",
+                (r, k),
+            )
+            return
+        event(c, r, k, "dispatching", target)
+    try:
+        return engineering.send(binary, key, message, f"{r}/{k}")
+    except Exception as exc:
+        raise ValueError(
+            "Delivery uncertain. Check T3 for an answer or pending question before retrying. "
+            + str(exc)[:180]
+        ) from exc
+
+
 def work():
     while True:
         job = claim()
@@ -412,7 +517,11 @@ def work():
         try:
             with db() as c:
                 cfg = controls.get(c, r)
-            if w == "experiment":
+            if w == "t3":
+                result = dispatch(r, k, q)
+                if result is None:
+                    continue
+            elif w == "experiment":
                 result = experiment.run(q, cfg["seconds"], (r, k))
             elif m == "demo":
                 time.sleep(1.5)
@@ -561,6 +670,10 @@ def api(d):
     ):
         raise ValueError("Confirm model use first.")
     if op == "start":
+        if d.get("target") is not None and (
+            d.get("approve_t3") is not True or d.get("confirmed") is not True
+        ):
+            raise ValueError("Approve T3 engineering first")
         settings = d.get("controls", {})
         if not isinstance(settings, dict):
             raise ValueError("Invalid settings")
@@ -579,6 +692,7 @@ def api(d):
             evaluation=d.get("review"),
             project=d.get("project"),
             settings=settings,
+            target=d.get("target"),
         )
     if op == "plan":
         if not isinstance(d["goal"], str) or not 1 <= len(d["goal"]) <= 500:
@@ -634,6 +748,11 @@ def api(d):
                     "select k from interrupted where r=?", (r,)
                 ).fetchall():
                     if c.execute(
+                        "select 1 from tasks where r=? and k=? and json_extract(spec,'$.worker')='t3'",
+                        (r, key),
+                    ).fetchone():
+                        continue
+                    if c.execute(
                         "update tasks set state='ready',output='' where r=? and k=? and state='failed' and attempt<3",
                         (r, key),
                     ).rowcount:
@@ -659,6 +778,19 @@ def api(d):
             return True
         if t and a["state"] == "active":
             if (
+                op == "recover_t3"
+                and t["state"] == "failed"
+                and json.loads(t["spec"])["worker"] == "t3"
+                and c.execute(
+                    "select 1 from events where r=? and k=? and t='dispatching'", (r, k)
+                ).fetchone()
+            ):
+                result = engineering.bundle(d["result"], f"{r}/{k}")
+                c.execute("delete from interrupted where r=? and k=?", (r, k))
+                event(c, r, k, "T3 report imported manually")
+                finish(c, r, k, result)
+                return True
+            if (
                 op == "submit"
                 and a["mode"] != "demo"
                 and t["state"] == "ready"
@@ -674,6 +806,10 @@ def api(d):
             ):
                 raise ValueError("Restart with --live to retry")
             if op == "retry" and t["state"] == "failed" and t["attempt"] < 3:
+                if json.loads(t["spec"])["worker"] == "t3":
+                    if d.get("approve_t3") is not True:
+                        raise ValueError("Check T3 and confirm re-dispatch first")
+                    event(c, r, k, "retry authorized")
                 c.execute(
                     "update tasks set state='ready',output='' where r=? and k=?", (r, k)
                 )
