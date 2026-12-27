@@ -45,19 +45,50 @@ def main():
     follow.add_argument("run")
     follow.add_argument("--note", required=True)
     follow.add_argument("--execute", action="store_true", required=True)
+    m = commands.add_parser("mission", help="Delegate an objective with bounded research and project memory")
+    m.add_argument("goal")
+    m.add_argument("--repo",required=True)
+    m.add_argument("--thread",default=os.getenv("T3CODE_THREAD_ID"))
+    m.add_argument("--audit-thread",help="Separate T3 thread for an additional independent read-only audit per delivery")
+    m.add_argument("--criteria",default="Compare competing hypotheses with matched controls. Test assumptions, quantify uncertainty and report negative results. Offline research only.")
+    m.add_argument("--source",type=Path)
+    m.add_argument("--hours",type=int,default=72)
+    m.add_argument("--waves",type=int,default=4)
+    m.add_argument("--breadth",type=int,default=3)
+    m.add_argument("--deliveries",type=int,default=8)
+    m.add_argument("--limit",type=int,default=60)
+    m.add_argument("--inspect",action="append",default=[])
+    m.add_argument("--no-memory",action="store_true",help="Do not attach prior project findings")
+    m.add_argument("--gemini",action="store_true",help="Include Antigravity Gemini in independent research")
+    m.add_argument("--reproduce",action="store_true",help="Authorize sandboxed independent Python calculations")
+    m.add_argument("--execute",action="store_true",help="Allow project history sharing, provider calls and T3 edits")
     p = commands.add_parser("submit", help="Preview locally unless --execute is set")
     p.add_argument("goal")
     p.add_argument("--repo", required=True)
     p.add_argument("--thread", default=os.getenv("T3CODE_THREAD_ID"))
     p.add_argument("--criteria", required=True)
     p.add_argument("--source", type=Path, help="UTF-8 packet shared with research workers")
-    p.add_argument("--rounds", type=int, choices=range(4), default=1)
-    p.add_argument("--limit", type=int, default=20)
-    p.add_argument("--planner", choices=["local", *providers.BIN], default="codex")
-    p.add_argument("--worker", default="codex")
-    p.add_argument("--reviewer", default="claude")
+    p.add_argument("--rounds", type=int, choices=range(21), default=8)
+    p.add_argument("--limit", type=int, default=60)
+    p.add_argument("--planner", choices=["local", *providers.BIN, providers.DESIGNER], default=providers.DESIGNER)
+    p.add_argument("--worker", default=providers.DESIGNER)
+    p.add_argument("--reviewer", default=providers.CRITIC)
+    p.add_argument("--inspect", action="append", default=[], help="Share this exact checkout-relative text file with the reviewer after each delivery (repeatable)")
     p.add_argument("--execute", action="store_true", help="Authorize model calls and T3 edits")
     a = parser.parse_args()
+    if a.op=="mission":
+        if not a.thread:
+            parser.error("Provide --thread outside T3")
+        args=dict(goal=a.goal,criteria=a.criteria,repo=str(Path(a.repo).expanduser().resolve()),
+                  target=a.thread,audit_target=a.audit_thread,hours=a.hours,waves=a.waves,breadth=a.breadth,deliveries=a.deliveries,
+                  limit=a.limit,inspect=engineering.inspection_paths(a.inspect),memory=not a.no_memory,
+                  gemini=a.gemini,reproduce=a.reproduce)
+        if not a.execute:
+            return dict(preview=args,source=str(a.source or ""),workers=[providers.DESIGNER,providers.CRITIC],
+                        permissions="No calls or edits. Use --execute to commission.")
+        run=api("mission",**args,src=a.source.read_text() if a.source else "",
+                confirmed=True,approve_t3=True,approve_execution=a.reproduce)
+        return dict(run=run,dashboard=URL+"#run/"+run,callback="End the submitting turn to allow T3 delivery.")
     if a.op == "continue":
         return api("continue_research", r=a.run, note=a.note, confirmed=a.execute)
     if a.op != "submit":
@@ -67,7 +98,9 @@ def main():
         if a.full:
             return state
         return dict(run=state["run"]["state"], review=(state["review"] or {}).get("status"),
-                    tasks={t["k"]: t["state"] for t in state["tasks"]},
+                    activity=state["activity"],budget=state["controls"]["limit"], used=state["controls"]["used"],
+                    progress={k:(state["review"] or {}).get(k) for k in ("iteration","rounds","reason")},
+                    tasks={t["k"]: [t["state"],t["worker"]] for t in state["tasks"]},
                     latest=state["events"][:3])
     if not a.thread:
         parser.error("Provide --thread outside T3")
@@ -84,17 +117,16 @@ def main():
         proposal = None
     else:
         proposal = plans.local_plan(objective)
-        if len(proposal) > 14 - 4 * a.rounds:
-            proposal = plans.local_plan("Analyze the objective")
+
     if proposal is not None:
         graph = plans.commission(proposal, a.worker, a.reviewer)
         review.policy(graph + [dict(id="deliver", after=["ack"], worker="t3")],
-                      dict(criteria=a.criteria, worker=a.reviewer, rounds=a.rounds, files={}, handoff=True))
+                      dict(criteria=a.criteria, worker=a.reviewer, rounds=a.rounds, files={}, handoff=True), commissioned=True)
     if not a.execute:
         return dict(preview="Local approximation, no calls or edits", repo=repo,
-                    graph=graph, callback="T3 after ack", repairs=a.rounds, limit=a.limit)
+                    graph=graph, inspect=a.inspect, callback="T3 after ack", repairs=a.rounds, limit=a.limit)
     run = api("commission", goal=a.goal, repo=repo, target=a.thread, criteria=a.criteria,
-              src=src, planner=a.planner, proposal=proposal, worker=a.worker, reviewer=a.reviewer,
+              src=src, inspect=a.inspect, planner=a.planner, proposal=proposal, worker=a.worker, reviewer=a.reviewer,
               rounds=a.rounds, limit=a.limit, confirmed=True, approve_t3=True)
     return dict(run=run, dashboard=URL + "#run/" + run, status=f"swarm status {run}",
                 callback="Returns to T3 when idle. End the submitting turn.")

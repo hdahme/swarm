@@ -9,7 +9,12 @@ BIN = {
     "antigravity": "agy",
     "opencode": "opencode",
 }
+DESIGNER = "codex:gpt-6.3-astra"
+CRITIC = "claude:claude-opus-5-6"
 CARDS = {
+    "critic": dict(worker=CRITIC, label="Claude Opus 5.6 · High",
+                   why="Challenge assumptions and inspect evidence.",
+                   url="https://platform.claude.com/docs/en/models/overview"),
     "research": dict(
         worker="antigravity:gemini-4-carbon-high",
         label="Gemini 4 Carbon · High",
@@ -18,7 +23,7 @@ CARDS = {
     ),
     "review": dict(
         worker="codex:gpt-6.3-astra",
-        label="GPT-6.3 Astra",
+        label="GPT-6.3 Astra · High",
         why="Check complex reasoning, code and failure cases.",
         url="https://developers.openai.com/api/docs/models/gpt-6.3-astra",
     ),
@@ -60,6 +65,10 @@ def prepare(worker, binary, out, msg, env, cents=0):
         raise ValueError("Unknown model")
     provider, _, model = worker.partition(":")
     model_args = ["--model", model] if model else []
+    if worker == DESIGNER:
+        model_args.extend(["--json", "-c", 'model_reasoning_effort="high"'])
+    elif worker == CRITIC:
+        model_args.extend(["--effort", "high", "--output-format", "json"])
     if provider == "codex":
         args = [
             "exec",
@@ -114,7 +123,35 @@ def prepare(worker, binary, out, msg, env, cents=0):
     return [binary, *args], msg
 
 
-def decode(worker, out, stdout):
+def decode(worker, out, stdout, receipt=None):
+    if receipt is None:
+        receipt = {}
+    if worker in (DESIGNER, CRITIC):
+        receipt.update(requested=worker, effort="high")
+    if worker == CRITIC:
+        data = json.loads(stdout)
+        if data.get("is_error") or not isinstance(data.get("result"), str):
+            raise ValueError("Claude did not return a successful result")
+        receipt["reported"] = list(data.get("modelUsage") or {})
+        cost = data.get("total_cost_usd")
+        if type(cost) in (int, float) and 0 <= cost < 1e6:
+            receipt["usd"] = cost
+        return data["result"].strip()
+    if worker == DESIGNER:
+        for line in stdout.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("model"), str):
+                receipt["reported"] = [entry["model"]]
+            if entry.get("type") == "turn.completed" and isinstance(entry.get("usage"), dict):
+                for key in ("input_tokens", "output_tokens"):
+                    count = entry["usage"].get(key)
+                    if type(count) is int:
+                        receipt[key] = count
     provider = worker.partition(":")[0]
     if provider == "codex":
         return out.read_text().strip()

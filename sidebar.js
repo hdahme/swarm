@@ -3,17 +3,22 @@ function requestStatus(r) {
     r.state === "failed" ? "Planning failed" : "Interrupted";
   if (r.steps.some(t => t.state === "failed")) return "Needs attention";
   if (r.state === "paused") return "Paused";
-  if (r.state === "complete") return r.verdict === "unresolved" ? "Unresolved" : "Complete";
-  if (r.steps.some(t => t.state === "queued")) return "Waiting for T3";
+  if (r.state === "complete") return ({
+    unresolved:"Unresolved", blocked:"Blocked", exhausted:"Exhausted", success:"Verified",
+    invalid:"Invalid premise", budget:"Budget reached"
+  })[r.verdict] || "Complete";
+  if (r.steps.some(t => t.state === "queued" && t.worker==="t3")) return "Waiting for T3";
+  if (r.steps.some(t => t.state === "queued")) return "Retry scheduled";
   if (r.steps.some(t => t.worker === "t3" && t.state === "running")) return "T3 working";
   if (r.steps.some(t => t.state === "ready" && t.worker === "manual")) return "Needs input";
-  if (r.steps.some(t => t.k.startsWith("swarm_") && ["ready","running"].includes(t.state))) return "Review";
+  if (r.steps.some(t => t.k?.startsWith("swarm_") && ["ready","running"].includes(t.state))) return "Review";
   return r.steps.some(t => t.state === "running") ? "Running" : "Ready";
 }
 
 function requestGroups(rows, query, liveOnly, selected) {
   const groups = new Map();
-  for (const r of rows) {
+  const priority = r => ["Blocked","Paused","Needs attention","Needs input","Planning failed","Interrupted","Unresolved","Budget reached"].includes(requestStatus(r)) ? 0 : 1;
+  for (const r of [...rows].sort((a,b)=>priority(a)-priority(b))) {
     const key = r.repo || r.project || (r.mode === "demo" ? "Demos" : "Local runs");
     if (liveOnly && r.state === "complete" && r.id !== selected) continue;
     if (![key, r.goal, r.id, requestStatus(r), ...r.steps.map(t=>t.role)]
@@ -58,12 +63,12 @@ function requestPanel(select) {
         row.setAttribute("aria-current", String(selected === r.id));
         row.title = r.goal + " · " + new Date(r.created * 1000).toLocaleString();
         const status = requestStatus(r), done = r.steps.filter(t => t.state === "done").length;
-        const color = ["Needs attention","Planning failed","Interrupted","Unresolved"].includes(status)
+        const color = ["Needs attention","Planning failed","Interrupted","Unresolved","Blocked","Budget reached"].includes(status)
           ? "#b23d32" : status === "Complete" ? "#16735b" :
           ["Paused","Needs input","Waiting for T3"].includes(status) ? "#975900" : "#6843b6";
         row.innerHTML = '<span class="requestTitle">' + esc(r.goal) + '</span>' +
           '<small style="color:' + color + '">● ' + status + '</small><small>' +
-          (r.commissioned ? "T3 · " : "") + (r.steps.length ? done + "/" + r.steps.length : esc(r.planner)) + '</small>';
+          (r.commissioned && r.rounds != null ? "R" + r.iteration + "/" + r.rounds + " · " : "") + (r.steps.length ? done + "/" + r.steps.length : esc(r.planner)) + '</small>';
         row.onclick = () => select(r);
         group.append(row);
         if (r.id !== selected) continue;
@@ -75,7 +80,7 @@ function requestPanel(select) {
           step.setAttribute("aria-label", step.title);
           step.dataset.state = t.state;
           step.innerHTML = '<span>' + ({done:"✓",running:"●",failed:"!",ready:"◉",queued:"◷"}[t.state] || "○") +
-            '</span><span>' + esc(t.role) + '</span><small>' + esc(t.state) + '</small>';
+            '</span><span>' + esc(t.role) + '<br><small>' + esc(t.worker) + '</small></span><small>' + esc(t.state) + '</small>';
           step.onclick = () => select(r, t.k);
           group.append(step);
         }

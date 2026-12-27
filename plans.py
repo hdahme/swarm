@@ -164,8 +164,8 @@ def template(name, worker="manual"):
     ]
 
 
-def validate(nodes, *, internal=False):
-    if not isinstance(nodes, list) or not 1 <= len(nodes) <= 20:
+def validate(nodes, *, internal=False, branches=False):
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= (100 if internal else 20):
         raise ValueError("Use 1–20 tasks.")
     g = {}
     for n in nodes:
@@ -209,7 +209,7 @@ def validate(nodes, *, internal=False):
         list(graphlib.TopologicalSorter(g).static_order())
     except graphlib.CycleError:
         raise ValueError("Graph contains a cycle.") from None
-    if len(set(g) - {x for a in g.values() for x in a}) != 1:
+    if not branches and len(set(g) - {x for a in g.values() for x in a}) != 1:
         raise ValueError("Use one final synthesis task.")
     return nodes
 
@@ -384,14 +384,14 @@ Return ONLY a JSON array of 1–12 objects. Each has exactly id (unique lowercas
 Objective: """ + json.dumps(goal, ensure_ascii=False)
 
 
-def draft(nodes):
+def draft(nodes, *, branches=False):
     if (
         not isinstance(nodes, list)
         or len(nodes) > 12
         or not all(isinstance(n, dict) for n in nodes)
     ):
         raise ValueError("Expected a graph of 1–12 tasks")
-    clean = validate([dict(n, worker="manual") for n in nodes])
+    clean = validate([dict(n, worker="manual") for n in nodes], branches=branches)
     if any(n["id"].startswith("swarm_") for n in clean):
         raise ValueError("Reserved task ID in proposal")
     return [dict(n, worker="auto") for n in clean]
@@ -482,15 +482,24 @@ def local_plan(goal):
 
 def commission(proposal, worker, reviewer):
     """Keep generated research upstream of the fixed design and review gates."""
-    research = draft(proposal)
+    research = draft(proposal, branches=True)
     ids = {n["id"]: f"research_{i}" for i, n in enumerate(research)}
     parents = {p for n in research for p in n["after"]}
-    sink = next(ids[n["id"]] for n in research if n["id"] not in parents)
-    nodes = [
-        dict(n, id=ids[n["id"]], after=[ids[p] for p in n["after"]], worker=worker)
-        for n in research
-    ]
+    sinks = [ids[n["id"]] for n in research if n["id"] not in parents]
+    roots = [n["id"] for n in research if not n["after"]]
+    nodes = []
+    for n in research:
+        role = n["role"].lower()
+        assigned = worker
+        if n["id"] in roots and roots.index(n["id"]) % 2:
+            assigned = reviewer
+        if any(word in role for word in ("critic", "skeptic", "challeng", "red team", "rival")):
+            assigned = reviewer
+        for agent in (worker, reviewer):
+            if re.search(r"\b" + re.escape(agent.partition(":")[0]) + r"\b", role):
+                assigned = agent
+        nodes.append(dict(n, id=ids[n["id"]], after=[ids[p] for p in n["after"]], worker=assigned))
     request, reply, ack = template(COMMISSION, worker)[-3:]
-    request["after"] = [sink]
+    request["after"] = sinks
     reply["worker"] = reviewer
     return validate([*nodes, request, reply, ack])

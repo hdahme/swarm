@@ -3,6 +3,7 @@
 import json
 
 import providers
+import engineering
 import experiment
 from artifacts import parse
 from plans import validate
@@ -13,7 +14,7 @@ Never claim execution. If evidence is insufficient, request revision. Return ONL
 {"decision":"pass" or "revise","evidence":"specific findings and required fixes","investigate":"optional focused question for a separate investigator, or empty string"}"""
 
 
-def policy(nodes, config):
+def policy(nodes, config, *, commissioned=False):
     if isinstance(config, dict):
         config = {"testing": False, "handoff": False, "execute": False, **config}
     if (
@@ -27,8 +28,8 @@ def policy(nodes, config):
         raise ValueError("Invalid review settings")
     worker, rounds = config["worker"], config["rounds"]
     criteria, files = config["criteria"], config["files"]
-    if not providers.valid(worker) or type(rounds) is not int or not 0 <= rounds <= 3:
-        raise ValueError("Choose a reviewer and 0–3 repairs")
+    if not providers.valid(worker) or type(rounds) is not int or not 0 <= rounds <= (20 if commissioned else 3):
+        raise ValueError("Choose a reviewer and 0–3 repairs (0–20 for T3 commissions)")
     if not isinstance(criteria, str) or not criteria.strip() or len(criteria) > 2000:
         raise ValueError("Enter review criteria (1–2000 characters)")
     if (
@@ -47,12 +48,12 @@ def policy(nodes, config):
         raise ValueError("Choose one test mode. Local execution requires macOS.")
     reserved = (
         1
-        + 3 * rounds
+        + (2 if commissioned else 3) * rounds
         + (config["testing"] + config["execute"] + config["handoff"]) * (rounds + 1)
     )
-    if len(nodes) + reserved > 20 or any(n["id"].startswith("swarm_") for n in nodes):
+    if len(nodes) + reserved > (100 if commissioned else 20) or any(n["id"].startswith("swarm_") for n in nodes):
         raise ValueError(
-            f"Reserve {reserved} tasks for adaptive review (20 total) and avoid swarm_ IDs"
+            f"Reserve {reserved} tasks for adaptive review within the graph budget and avoid swarm_ IDs"
         )
     parents = {p for n in nodes for p in n["after"]}
     sink = next(n for n in nodes if n["id"] not in parents)
@@ -113,6 +114,12 @@ def advance(c, r, k, text, event, *, continuation=False):
         p["latest"] = k
         p["checks"] = check(text, p["files"])
         if p.get("target"):
+            if p.get("inspect"):
+                p["snapshots"] = engineering.snapshots(p["repo"], p["inspect"])
+                for name, snap in p["snapshots"].items():
+                    event(c, r, k, "review snapshot", name + " " + (snap.get("sha256") or snap["error"]))
+                    if "error" in snap:
+                        p["checks"].append("Missing review evidence: " + name)
             status = json.loads(text)["summary"]
             if status == "blocked":
                 p["checks"].append("Engineering blocked")
@@ -160,12 +167,15 @@ def advance(c, r, k, text, event, *, continuation=False):
                 task=(
                     JUDGE.replace(
                         "actual candidate files",
-                        "engineering report and test evidence. You cannot inspect the repository. Require concrete checks and assess the report",
+                        "engineering report and supplied evidence. Inspect any attached source snapshots directly. Cite file lines or rows, recompute a reported quantity and trace a failure case. Identify what remains self-reported. You have no direct checkout or execution access",
                     )
                     + " Address T3's feedback. For partial or inconclusive findings, propose "
                     "a discriminating in-scope check with a stop criterion in investigate. "
                     "Ask for revision when useful work remains. An honest negative finding "
-                    "can pass when adequately tested. Never tune until a positive result."
+                    "can close a hypothesis. Pass only when the overall objective is answered or a user stop rule applies. "
+                    "For open research, identify the strongest unresolved alternative, specify a distinct falsifiable "
+                    "mechanism and a matched control before stopping. Reject recycled experiments. "
+                    "State what changed your mind and why to continue or stop. Never tune until a positive result."
                     if p.get("target")
                     else JUDGE
                 ),
@@ -188,7 +198,12 @@ def advance(c, r, k, text, event, *, continuation=False):
                 role=f"Results acknowledgment {i}",
                 worker=p["author"],
                 after=[judge] + parents,
-                task="Address every finding. Accept, dispute with evidence, or defer with reasons. Record observed results versus predictions, negative findings, affected files, remaining uncertainty and next action. Do not claim unobserved outcomes.",
+                task=(("Challenge premature closure. If the reviewer passes but a material in-scope question remains, "
+                       "begin with CONTINUE followed by a space and the specific unresolved question on line one. "
+                       "Only do so for a new mechanism or material defect within the approved scope and stop rules. "
+                       "For revision, produce the next self-contained T3 protocol with falsification and stop rules. "
+                       "Preserve a compact cumulative record of tried hypotheses and unresolved questions. "
+                       if p.get("compact") else "") + "Address every finding. Accept, dispute with evidence, or defer with reasons. Record observed results versus predictions, negative findings, affected files, remaining uncertainty and next action. Do not claim unobserved outcomes."),
             )
         )
     elif k == judge or k == ack:
@@ -198,6 +213,11 @@ def advance(c, r, k, text, event, *, continuation=False):
                     "select output from tasks where r=? and k=?", (r, judge)
                 ).fetchone()[0]
             )
+            if p.get("compact") and result["decision"] == "pass" and text.startswith("CONTINUE "):
+                question = text.splitlines()[0][9:].strip()
+                if question:
+                    result.update(decision="revise", investigate=question[:2000])
+                    event(c, r, k, "closure challenged", question[:500])
             if not continuation:
                 event(c, r, k, "acknowledged", judge)
         else:
@@ -224,7 +244,7 @@ def advance(c, r, k, text, event, *, continuation=False):
                     "evidence, falsification and stop conditions. Do not repeat blocked "
                     "steps or optimize toward a preferred result. Question: " + question
                 )
-            if question:
+            if question and not p.get("compact"):
                 event(c, r, judge, "investigation requested", question)
                 probe = f"swarm_probe_{i}"
                 extra.append(
@@ -247,7 +267,13 @@ def advance(c, r, k, text, event, *, continuation=False):
                     worker="t3" if p.get("target") else p["author"],
                 )
             )
-        event(c, r, k, p["status"])
+        if p.get("target"):
+            p["reason"] = {
+                "passed": "Reviewer accepted the evidence",
+                "unresolved": "Engineering blocked" if "Engineering blocked" in p["checks"] else "Revision budget exhausted",
+                "revising": result.get("investigate") or "Resolve outstanding findings",
+            }[p["status"]]
+        event(c, r, k, p["status"], p.get("reason", "")[:500])
     elif not extra:
         return
     if extra:

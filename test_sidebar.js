@@ -27,3 +27,19 @@ test("group by full checkout and search roles while preserving selected history"
   assert.equal(requestGroups([a,b], "", true, "a").size, 2);
   assert.deepEqual([...requestGroups([a,b], "CRITIC", false).keys()], [b.repo]);
 });
+
+test("missions needing attention sort before healthy runs",()=>{
+  const ready={repo:"a",id:"ready",state:"active",steps:[{state:"ready",role:"New"}]};
+  const blocked={...ready,repo:"b",id:"blocked",state:"complete",verdict:"blocked"};
+  assert.deepEqual([...requestGroups([ready,blocked],"",false,"").keys()],["b","a"]);
+  assert.equal(requestStatus(blocked),"Blocked");
+  assert.equal(requestStatus({...ready,steps:[{state:"queued",worker:"codex"}]}),"Retry scheduled");
+});
+
+test("mission console escapes evidence and reports measured concurrency",()=>{
+  const {missionConsole}=require("./mission.js");
+  const html=missionConsole({mission:true,portfolio:{a:{mechanism:"<unsafe>"}},journal:[],
+    memory:[],breadth:6,waves:1,max_waves:3,deadline:1234},[],{running:2,peak:4},s=>String(s).replaceAll("<","&lt;"));
+  assert.match(html,/Peak concurrent.*?<strong>4/);
+  assert.ok(!html.includes("<unsafe>"));
+});

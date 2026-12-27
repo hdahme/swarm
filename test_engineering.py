@@ -183,7 +183,7 @@ class CommissionTest(unittest.TestCase):
         for expected in ("research_0", "research_1", "research_2", "request", "reply", "ack"):
             _, k, _, worker, _ = app.claim()
             self.assertEqual(k, expected)
-            self.assertEqual(worker, "claude" if k == "reply" else "codex")
+            self.assertEqual(worker, "claude" if k in ("research_1", "reply") else "codex")
             with app.db() as c:
                 app.finish(c, r, k, "design evidence")
         for i in range(2):
@@ -259,13 +259,13 @@ class CommissionTest(unittest.TestCase):
         for i in range(2):
             r, k, _, _, payload = app.claim()
             if i:
-                self.assertIn("check matched controls", payload[1])
+                self.assertIn("acknowledged", payload[1])
                 self.assertIn("test case", payload[1])
             with app.db() as c:
                 app.finish(c, r, k, engineering.bundle(self.result(k, "partial"), f"{r}/{k}"))
             self.judge(i, "pass")
             if not i:
-                self.submit("swarm_probe_1", "check matched controls")
+                self.assertFalse(any(t["k"].startswith("swarm_probe") for t in app.state(r)["tasks"]))
         self.assertEqual(app.state(r)["review"]["status"], "unresolved")
         self.assertIsNone(app.claim())
 
@@ -290,3 +290,87 @@ class CommissionTest(unittest.TestCase):
         self.judge(1, "revise")
         with self.assertRaises(ValueError):
             app.api(req)
+
+    def test_research_budget_and_closure_challenge(self):
+        self.args["review"]["rounds"] = 8
+        self.start()
+        for i in range(9):
+            r, k, _, worker, payload = app.claim()
+            self.assertEqual(worker, "t3")
+            self.assertIn(f'"remaining_revisions": {8-i}', payload[1])
+            if i == 1:
+                self.assertIn("unresolved rival", payload[1])
+            with app.db() as c:
+                app.finish(c, r, k, engineering.bundle(self.result(k), f"{r}/{k}"))
+                prompt = app.prompt(c, r, f"swarm_review_{i}")
+                if i:
+                    self.assertIn("unresolved rival", prompt)
+            self.submit(f"swarm_review_{i}", json.dumps(dict(
+                decision="pass" if i in (0, 8) else "revise",
+                evidence="evidence", investigate="" if i in (0, 8) else f"control {i}")))
+            self.submit(f"swarm_ack_{i}", "CONTINUE unresolved rival" if not i else f"disposition {i}")
+        state = app.state(r)
+        self.assertEqual(len(state["tasks"]), 32)
+        self.assertEqual(state["review"]["status"], "passed")
+        self.assertIsNone(app.claim())
+
+    def test_parallel_commission_and_snapshot(self):
+        import providers
+        roots = [dict(id="a", role="Mechanism", after=[], task="Propose A"),
+                 dict(id="b", role="Claude critic", after=[], task="Propose B")]
+        (app.ROOT / "sample.csv").write_text("actual,expected\n11,10")
+        with patch("engineering.checkout", return_value=str(app.ROOT)):
+            self.r = app.api(dict(op="commission", goal="Audit", repo=str(app.ROOT),
+                target="local-1", criteria="verify", worker=providers.DESIGNER,
+                reviewer=providers.CRITIC, proposal=roots, limit=60, rounds=20,
+                inspect=["sample.csv"], confirmed=True, approve_t3=True))
+        first, second = app.claim(), app.claim()
+        self.assertEqual((first[3],second[3]), (providers.DESIGNER,providers.CRITIC))
+        self.assertIsNone(app.claim())
+        for item in [first,second]:
+            with app.db() as c:
+                app.finish(c, self.r, item[1], "finding " + item[1])
+        for k in ["request","reply","ack","deliver"]:
+            r, key, _, _, payload = app.claim()
+            self.assertEqual(key,k)
+            if k == "request":
+                for j in range(2):
+                    self.assertIn(f"finding research_{j}", payload)
+            with app.db() as c:
+                app.finish(c,r,k,engineering.bundle(self.result(k), f"{r}/{k}") if k=="deliver" else "approved")
+        (app.ROOT / "sample.csv").write_text("changed")
+        prompt = app.claim()[-1]
+        self.assertIn("11,10",prompt)
+        self.assertNotIn("changed file",prompt)
+        self.assertNotIn("11,10",json.dumps(app.state(r,sidebar=True)["requests"]))
+
+    def test_inspection_scope(self):
+        root = app.ROOT
+        (root/"sample.csv").write_text("x"*32769)
+        (root/"link.csv").symlink_to(root/"sample.csv")
+        (root/"alias").symlink_to(root, target_is_directory=True)
+        for name in ["../sample.csv", "/etc/passwd", ".env", "credentials.txt", "a/*"]:
+            with self.assertRaises(ValueError):
+                engineering.snapshots(root,[name])
+        for name in ["link.csv","alias/sample.csv","sample.csv","missing.py"]:
+            self.assertIn("error",engineering.snapshots(root,[name])[name])
+
+    def test_model_receipts(self):
+        import providers
+        receipt = {}
+        args, _ = providers.prepare(providers.CRITIC,"claude",None,"review",{})
+        self.assertIn("--effort",args)
+        self.assertIn("high",args)
+        response = json.dumps(dict(result="done",modelUsage={"opus":{}},total_cost_usd=.12))
+        self.assertEqual(providers.decode(providers.CRITIC,None,response,receipt),"done")
+        self.assertEqual(receipt["reported"],["opus"])
+        self.assertEqual(receipt["usd"],.12)
+        args, _ = providers.prepare(providers.DESIGNER,"codex","reply","design",{})
+        self.assertIn('model_reasoning_effort="high"',args)
+        out = app.ROOT / "reply"
+        out.write_text("research")
+        receipt = {}
+        line = json.dumps(dict(type="turn.completed",usage=dict(input_tokens=100)))
+        self.assertEqual(providers.decode(providers.DESIGNER,out,line,receipt),"research")
+        self.assertEqual(receipt["input_tokens"],100)
+        self.assertNotIn("reported",receipt)

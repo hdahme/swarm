@@ -503,6 +503,13 @@
         header {position:sticky;top:0;z-index:11}
         #pending {padding:24px}
       }
+      .mission {padding:16px;margin-bottom:12px}
+      .missionStats {display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin:18px 0}
+      .missionStats strong {font-size:21px;font-variant-numeric:tabular-nums}
+      .missionItem, .mission details {border-top:1px solid var(--line);padding:10px 0}
+      .missionItem button {white-space:normal;text-align:left}
+      .mission summary {cursor:pointer;font-weight:600}
+      #missionForm input[type=checkbox] {width:auto}
     </style>
   </head>
   <body>
@@ -531,7 +538,8 @@
         ><i class="dot green"></i><span id="mode">Local workspace</span></small
       >
       <div class="spacer"></div>
-      <button class="dark" id="new">＋ New run</button>
+      <button id="new">New run</button>
+      <button class="dark" id="newMission">＋ Mission</button>
     </header>
     <div id="workspace">
       <nav id="rail" aria-label="Projects and requests">
@@ -549,6 +557,7 @@
       </div>
       <h1 id="title"></h1>
       <div id="checkpoint"></div>
+      <div id="missionView"></div>
       <div id="limits"></div>
       <div id="mailbox"></div>
       <div id="evaluation"></div>
@@ -641,7 +650,13 @@
         <small id="planhint"></small>
       </div>
       <div id="commission" hidden>
-        <label for="t3Target">Engineering destination · local T3 server</label>
+        <strong>Engineering destination · local T3 server</strong>
+        <label for="inspectRepo">Optional checkout for independent review</label>
+        <input id="inspectRepo" placeholder="Absolute project root under ~/Projects">
+        <label for="inspectFiles">Share exact text files with reviewer after each delivery · one relative path per line</label>
+        <textarea id="inspectFiles" rows="2" placeholder="research/results.csv"></textarea>
+        <small>Up to 8 files, each at most 32 KiB. Contents go to the reviewer and local run history. Exclude secrets.</small>
+        <label for="t3Target">T3 thread</label>
         <input id="t3Target" placeholder="Paste a dedicated T3 thread link or ID" autocomplete="off">
         <small>After the brief, T3 edits the thread’s project and returns test evidence to Swarm. Use an idle thread with suitable permissions. Requires --live, review and acknowledgments. Leave expected files empty.</small>
       </div>
@@ -714,6 +729,33 @@
         ><button id="start" class="dark">Approve & start</button>
       </div>
     </dialog>
+    <dialog id="missionDialog">
+      <form id="missionForm">
+        <div class="row spread"><h2>Delegate a research mission</h2><button id="cancelMission" type="button">Close</button></div>
+        <label>Objective<textarea required name="goal" maxlength="500" placeholder="What should we learn or achieve?"></textarea></label>
+        <label>Bounds and acceptance criteria<textarea required name="criteria" maxlength="2000">Compare competing explanations with matched controls. Report uncertainty and negative evidence. Offline research only.</textarea></label>
+        <label>Git checkout<input required name="repo" placeholder="~/Projects/…"></label>
+        <label>T3 engineering thread<input required name="target" placeholder="Local T3 link or ID"></label>
+        <label>Optional separate T3 audit thread<input name="audit_target" placeholder="One extra audit per delivery, same checkout"></label>
+        <label>Context shared with workers<textarea name="src" maxlength="40000"></textarea></label>
+        <div class="missionStats">
+          <label>Researchers<input type="number" required name="breadth" value="3" min="2" max="6"></label>
+          <label>Waves<input type="number" required name="waves" value="4" min="1" max="20"></label>
+          <label>T3 deliveries<input type="number" required name="deliveries" value="8" min="1" max="20"></label>
+          <label>Attempts<input type="number" required name="limit" value="60" min="1" max="100"></label>
+          <label>Hours<input type="number" required name="hours" value="72" min="1" max="720"></label>
+        </div>
+        <small>Codex Astra and Claude Opus · parallel proposals, serialized engineering. Attempts include retries and T3. No dollar cap.</small>
+        <label><input name="gemini" type="checkbox"> Add Gemini via Antigravity to waves of three or more</label>
+        <label><input name="memory" type="checkbox" checked> Share prior project findings with workers</label>
+        <label><input name="reproduce" type="checkbox"> Authorize isolated Python reproduction for each trial</label>
+        <small>A separate T3 auditor or sandbox check is required for verified success. Generated code gets 10 seconds with no network or checkout access.</small>
+        <label>Optional review files<textarea name="inspect" placeholder="One exact relative path per line. No secrets."></textarea></label>
+        <small>Selected files are shared with audit workers and stored locally. Maximum eight files, each 32 KiB.</small>
+        <p id="missionError" role="alert"></p><button id="launchMission" class="dark">Review and launch</button>
+      </form>
+    </dialog>
+    <script src="/mission.js"></script>
     <script src="/sidebar.js"></script>
     <script src="/communication.js"></script>
     <script>
@@ -1017,6 +1059,39 @@
           };
         }
       }
+      function researchProgress(review, tasks, run) {
+        if (!review?.target) return "";
+        const active = tasks.filter(t => ["running","ready"].includes(t.state));
+        const last = tasks.filter(t => (t.id.startsWith("swarm_review_") || t.id.startsWith("judge_")) && t.state==="done").at(-1);
+        let verdict = {};
+        try { if (last) verdict = JSON.parse(last.output); } catch {}
+        const seconds = Math.max(0, Math.round((run.state==="complete" ?
+          data.events[0]?.at || run.created : Date.now()/1000) - run.created));
+        const files = Object.entries(review.snapshots || {});
+        const receipts = data.events.filter(e=>e.t==="model usage").map(e=>({...JSON.parse(e.detail),key:e.k}));
+        const costs = receipts.filter(x=>Number.isFinite(x.usd));
+        const subtotal = costs.length ? "$"+costs.reduce((sum,x)=>sum+x.usd,0).toFixed(2)+" reported across "+costs.length+" calls (partial)" : "spend unavailable";
+        const latest = tasks.find(t=>t.id===review.latest);
+        let report = {};
+        try { report=JSON.parse(JSON.parse(latest.output).files["engineering.json"]); } catch {}
+        const detail = (label, text) => text ? '<p class="copy"><b>'+esc(label)+'</b> · '+esc(text)+'</p>' : "";
+        return '<section class="panel" style="padding:16px;margin-bottom:12px"><div class="row spread"><strong>Research progress</strong><small>'+
+          Math.floor(seconds/60)+'m '+seconds%60+'s · '+tasks.filter(t=>t.worker==="t3" && t.state==="done").length+
+          ' T3 reports · '+subtotal+'</small></div>'+
+          detail("Assigned", review.author+" / "+review.worker+" · T3 inherits thread settings")+
+          active.map(t=>detail(t.role+" · "+t.worker,t.task)).join("")+
+          (last ? '<button class="tiny" data-node="'+esc(last.id)+'">Review '+esc(last.id.split("_").pop())+' · '+esc(verdict.decision || "open")+'</button>' : "")+
+          detail("Latest T3 evidence",report.changes?.slice(0,480))+
+          detail("Finding",verdict.evidence?.slice(0,600))+
+          (receipts.length ? '<details><summary>Model usage · '+receipts.length+' receipts</summary>'+
+            receipts.map(x=>detail(x.key, x.requested+" · "+x.effort+" requested · "+
+              (x.reported?.length ? "reported "+x.reported.join(", ") : "model unconfirmed")+
+              (x.input_tokens!=null ? " · "+x.input_tokens+" in / "+(x.output_tokens??"?")+" out" : "")+
+              (x.usd!=null ? " · $"+x.usd.toFixed(3) : ""))).join("")+'</details>' : "")+
+          detail("Decision",review.reason)+
+          detail("Reviewer evidence",files.length ? files.map(([name,f])=>name+" · "+(f.error || f.sha256.slice(0,12))).join(", ") : "Reports only · no independent file inspection")+
+          '</section>';
+      }
       function render() {
         let a = data.run,
           T = data.tasks,
@@ -1046,7 +1121,7 @@
                 a.state === "paused" ? "resume" : "pause",
               )) +
           btn("Checkpoint", "checkpoint") +
-          btn("Fork graph", "fork") +
+          (review?.mission ? "" : btn("Fork graph", "fork")) +
           btn("Export", "export");
         const interrupted=data.checkpoint.interrupted;
         $("checkpoint").innerHTML='<small>Saved in SQLite · '+done+'/'+T.length+' tasks complete · '+new Date(data.events[0].at*1000).toLocaleString()+
@@ -1058,10 +1133,11 @@
           "<small>" + esc(saved ? "Saved to " + saved.detail : a.project) + "</small>");
         $("title").textContent = a.goal;
         const review = data.review;
+        $("missionView").innerHTML=missionConsole(review,T,data.activity,esc);
         const control = data.controls;
         $("limits").innerHTML = a.mode==="demo" ? "" :
           '<div class="panel" style="padding:12px;margin-bottom:12px"><div class="row spread"><small>' +
-          control.used + '/' + control.limit + ' CLI attempts · ' + data.audits.length + ' audits</small>' +
+          control.used + '/' + control.limit + ' attempts · peak concurrency ' + data.activity.peak + ' · ' + data.audits.length + ' audits</small>' +
           (a.state!=="complete" && control.used>=control.limit ? btn("Increase call limit","raise_limit") : "") +
           (control.count && a.state!=="complete" ? btn("Cancel future audits","cancel_audits") : "") +
           '</div>' + (control.path ? '<p class="copy">' + esc(control.path) + '</p>' : '') +
@@ -1073,7 +1149,7 @@
             '</b>' + ["request","reply","ack"].map(k => t[k] ?
               '<button class="tiny" data-node="' + esc(t[k]) + '">' + k + '</button>' : '').join("") +
             '<small>' + esc(t.status) + '</small></div>').join("") + '</div>' : "";
-        $("evaluation").innerHTML = review ?
+        $("evaluation").innerHTML = review ? researchProgress(review,T,a) +
           '<div class="panel" style="padding:16px;margin-bottom:16px"><div class="row spread"><strong>Review · ' +
           esc(review.status) + ' · repairs ' + review.iteration + '/' + review.rounds +
           '</strong><button data-node="' + (review.latest || review.candidate) + '">' +
@@ -1086,6 +1162,7 @@
           data.comparisons.map(x => '<p><button data-run="' + x.id + '">' + x.id +
             '</button> · ' + x.initial + ' initial tasks · ' + x.calls + ' CLI attempts · ' +
             x.seconds + 's to last event · ' + esc(x.status) + '</p>').join("") + '</details></div>' : "";
+        if (review?.mission) $("evaluation").innerHTML=researchProgress(review,T,a);
         $("count").textContent = done + " / " + T.length + " complete";
         $("fill").style.width = (100 * done) / T.length + "%";
         $("ecount").textContent = data.events.length + " events";
@@ -1133,6 +1210,7 @@
         $("pending").hidden = true;
         refresh();
       }
+      missionForm();
       const updateRail = requestPanel(selectRequest);
       let again = false;
       async function refresh() {
@@ -1322,12 +1400,14 @@
         }).join("");
       }
       const commissioning = () => $("kind").value === "Research & commission engineering";
+      for (let i=4; i<=20; i++) $("rounds").add(new Option("Up to "+i+" revisions", i));
       function updateDraft() {
+        for (const o of $("rounds").options) if (+o.value>3) o.disabled=!commissioning();
         $("commission").hidden = !commissioning();
         $("handoff").options[1].textContent=commissioning()?"Require Swarm acknowledgment after each review":"Require implementer acknowledgment after each review";
         $("testing").options[0].textContent=commissioning()?"Check engineering report":"Check files automatically";
         $("contract").querySelector(".notice").textContent=commissioning()?
-          "Each revision goes to T3. Swarm reviews reported evidence and cannot independently inspect the checkout." :
+          "Each revision goes to T3. Reviewers receive reported evidence and any selected snapshots. They cannot run code." :
           "Each repair uses the final worker for an optional investigation and a full revision, followed by a fresh review. Reviewers see the candidate and sources. Local Python execution requires separate approval.";
         const pending=!nodes.length || (draftGoal!==null && draftGoal!==$("goal").value.trim());
         $("graphPreview").hidden=pending;
@@ -1442,12 +1522,19 @@
         nodes = (cfg.templates[k]||[]).map(n=>({...structuredClone(n),worker:"auto"}));
         const research = k === "Research & implement" || commissioning();
         if (commissioning()) $("expected").value = "";
-        $("rounds").value = research ? 1 : -1;
+        if (commissioning() && cfg.live) {
+          for (const n of nodes) {
+            const w = ["alternative","reply"].includes(n.id) ? cfg.cards.critic.worker : cfg.cards.review.worker;
+            n.worker = cfg.installed[w.split(":")[0]] ? w : "manual";
+          }
+        }
+        $("rounds").value = commissioning() ? 8 : research ? 1 : -1;
+        $("limit").value = commissioning() ? 60 : 20;
         $("handoff").value = research ? "on" : "off";
         $("testing").value = "auto";
         $("criteria").value = research ? "Compare the implementation against the preregistered baseline and controls. Report failures, uncertainty and reproducible evidence." : "";
         $("rounds").onchange();
-        $("reviewer").value = "auto";
+        $("reviewer").value = commissioning() && cfg.live ? (cfg.installed.claude ? cfg.cards.critic.worker : "manual") : "auto";
         if (!$("goal").value) $("goal").value = cfg.goals[k]||"";
         $("goal").oninput();
         edit();
@@ -1473,6 +1560,7 @@
         $("project").dataset.edited = "";
         const review = fork && data.review;
         $("t3Target").value = "";
+        $("inspectFiles").value = $("inspectRepo").value = "";
         if (review?.target && !baseline) {
           $("kind").value="Research & commission engineering";
           $("t3Target").value=review.target;
@@ -1622,13 +1710,14 @@
               " investigations and repairs by " + sink.worker + ".";
           }
           const target = !demo && commissioning() ? $("t3Target").value.trim() : null;
+          const inspect = target ? $("inspectFiles").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean) : [];
           if (target !== null) {
             if (!cfg.live || !target || !review?.handoff || review.execute || Object.keys(review.files).length)
               throw Error("Commissioning requires --live, a T3 destination, review with acknowledgments, and no Python or expected files.");
             calls += rounds+1;
-            if (tasks.find(n=>n.id==="ack")?.worker !== "manual") calls -= rounds;
+            if (tasks.find(n=>n.id==="ack")?.worker !== "manual") calls -= 2 * rounds;
             extra = " T3 handles implementation and up to "+rounds+" revisions. Swarm handles research, reviews and acknowledgments.";
-            if (!confirm("Allow up to "+(rounds+1)+" engineering requests to "+target+"? T3 can edit files using that thread’s permissions. The goal, criteria, brief and revision evidence go to T3. Only approve trusted inputs.")) return;
+            if (!confirm((inspect.length ? "Send file contents to "+review.worker+" after each delivery from "+$("inspectRepo").value+" · "+inspect.join(", ")+"?\n" : "")+"Allow up to "+(rounds+1)+" engineering requests to "+target+"? T3 can edit files using that thread’s permissions. The goal, criteria, brief and revision evidence go to T3. Only approve trusted inputs.")) return;
           }
           const controls={workspace:$("workspace").value==="yes",limit:+$("limit").value,
             cents:+$("cents").value,seconds:+$("seconds").value,audit:resolveModel($("audit").value),
@@ -1658,7 +1747,7 @@
                 src: $("src").value,
                 nodes: tasks,
                 project: $("project").value,
-                review, controls, target, approve_t3:!!target, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
+                review, controls, target, inspect, repo:$("inspectRepo").value.trim(), approve_t3:!!target, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
               });
           $("draft").close();
           selectRequest({id:r});

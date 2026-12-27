@@ -1,4 +1,5 @@
 import engineering
+import missions
 import checkpoints
 import controls, providers
 import re
@@ -71,6 +72,7 @@ def init():
             "repo text, planner text, created real, state text)"
         )
         c.execute("update planning set state='interrupted' where state='planning'")
+        missions.init(c)
         controls.init(c)
         checkpoints.init(c)
         active = [r for (r,) in c.execute("select id from runs where state='active'")]
@@ -91,6 +93,8 @@ def init():
                 "update tasks set state='failed',output='Interrupted by restart. Check before retrying.' where r=? and k=?",
                 (r, k),
             )
+        if LIVE:
+            missions.recover(c,active,event)
 
 
 def publish_staged(c, r, k, result):
@@ -147,6 +151,7 @@ def create(
     target=None,
     repo=None,
     request_id=None,
+    inspect_files=None,
 ):
     if mode == "demo":
         goal, src, nodes = GOALS["Diligence"], SAMPLE, template("Diligence")
@@ -159,7 +164,7 @@ def create(
     ):
         raise ValueError("Goal or source length invalid.")
     validate(nodes)
-    policy = review.policy(nodes, evaluation) if evaluation is not None else None
+    policy = review.policy(nodes, evaluation, commissioned=target is not None) if evaluation is not None else None
     if (
         mode != "demo"
         and not LIVE
@@ -200,8 +205,10 @@ def create(
         ]
         if repo:
             policy["repo"] = repo
+            policy["inspect"] = engineering.inspection_paths(inspect_files or [])
+        policy["compact"] = True
         policy.update(target=target, candidate="deliver", original="deliver")
-        review.policy(nodes, evaluation)  # Include the dispatch in the graph budget.
+        review.policy(nodes, evaluation, commissioned=target is not None)  # Include the dispatch in the graph budget.
     r = request_id or secrets.token_hex(6)
     with db() as c:
         if request_id:
@@ -275,6 +282,9 @@ def prompt(c, r, k):
     n = json.loads(
         c.execute("select spec from tasks where r=? and k=?", (r, k)).fetchone()[0]
     )
+    mission = missions.policy(c,r)
+    if mission:
+        return missions.prompt(c,r,mission,n)
     evidence = {
         i: c.execute("select output from tasks where r=? and k=?", (r, i)).fetchone()[0]
         for i in n["after"]
@@ -302,6 +312,15 @@ def prompt(c, r, k):
                 (r,),
             ):
                 evidence[key] = output
+        if policy.get("target") and k.startswith(("swarm_review_", "swarm_ack_")):
+            context += f"\nRevision {policy['iteration']} of {policy['rounds']}. Respect explicit scope, budgets and stopping rules."
+            history = c.execute(
+                "select k,output from tasks where r=? and k glob 'swarm_ack_[0-9]*' and state='done' order by rowid", (r,))
+            evidence["prior_dispositions"] = {key: body[:1000] for key, body in history}
+            if k.startswith("swarm_review_"):
+                evidence["checkout_snapshots"] = policy.get("snapshots", {})
+                if not evidence["checkout_snapshots"]:
+                    context += "\nReport-only review. No independent file evidence supplied."
         if k.startswith("swarm_"):
             artifact = k == policy["candidate"]
             context += "\nMost recent bundle failures: " + json.dumps(policy["checks"])
@@ -326,17 +345,19 @@ def prompt(c, r, k):
 def claim():
     with db() as c:
         if LIVE:
+            missions.expire(c,event)
             scheduled = controls.audit(c, event)
             if scheduled:
                 return scheduled
         row = c.execute(
             """select t.*,runs.mode from tasks t join runs on t.r=runs.id
         where runs.state='active' and t.state='ready' and (runs.mode='demo' or json_extract(spec,'$.worker')!='manual')
+        and not exists (select 1 from reviews v where v.r=t.r and json_extract(v.config,'$.deadline')<=?)
         and not exists (select 1 from dispatch_queue q where q.r=t.r and q.k=t.k and q.due>?)
         and (json_extract(spec,'$.worker')!='t3' or not exists
              (select 1 from tasks x where x.state='running' and json_extract(x.spec,'$.worker')='t3'))
         order by runs.created,t.rowid limit 1""",
-            (time.time(),),
+            (time.time(),time.time()),
         ).fetchone()
         if not row:
             return
@@ -352,6 +373,7 @@ def claim():
             (r, k),
         )
         if n["worker"] != "t3":
+            c.execute("delete from dispatch_queue where r=? and k=?",(r,k))
             event(c, r, k, "started", threading.current_thread().name)
         if n["worker"] == "t3":
             policy = json.loads(
@@ -362,7 +384,7 @@ def claim():
                 k,
                 row["mode"],
                 "t3",
-                (policy["target"], engineering.request(c, r, k, policy, n)),
+                (policy["audit_target"] if k.startswith("independent_") and policy.get("mission") else policy["target"], engineering.request(c, r, k, policy, n)),
             )
         if n["worker"] == "experiment":
             candidate = c.execute(
@@ -382,6 +404,7 @@ def finish(c, r, k, text, fail=False):
     c.execute("delete from drafts where r=? and k=?", (r, k))
     event(c, r, k, "failed" if fail else "published", text[:400] if fail else "")
     if fail:
+        missions.retry(c,r,k,text,event)
         return
     if k == "ack":
         reply = c.execute(
@@ -403,7 +426,11 @@ def finish(c, r, k, text, fail=False):
                     "blocked",
                     "Review design and acknowledgment before resuming implementation.",
                 )
-    review.advance(c, r, k, text, event)
+    mission = missions.policy(c,r)
+    if mission:
+        missions.advance(c,r,k,text,mission,event)
+    else:
+        review.advance(c, r, k, text, event)
     cfg = controls.get(c, r)
     if cfg["workspace"]:
         path = Path(cfg["path"])
@@ -446,7 +473,7 @@ def deliver_dependents(c, r, k):
         event(c, r, "", "complete")
 
 
-def invoke(w, msg, cents=0):
+def invoke(w, msg, cents=0, receipt=None):
     if not LIVE or not providers.valid(w) or w == "manual":
         raise ValueError("Model unavailable")
     with tempfile.TemporaryDirectory() as d:
@@ -476,7 +503,7 @@ def invoke(w, msg, cents=0):
             raise ValueError("Model timed out after 8 minutes")
         if p.returncode:
             raise ValueError(f"{w} exited {p.returncode}. Check CLI login and limits.")
-        return providers.decode(w, out, stdout)
+        return providers.decode(w, out, stdout, receipt)
 
 
 def dispatch(r, k, payload):
@@ -549,7 +576,11 @@ def work():
                 time.sleep(1.5)
                 result = DEMO[k]
             else:
-                result = invoke(w, q, cfg["cents"])
+                receipt = {}
+                result = invoke(w, q, cfg["cents"], receipt)
+                if receipt:
+                    with db() as c:
+                        event(c, r, k, "model usage", json.dumps(receipt))
             if m == "audit":
                 with db() as c:
                     audit_result(c, r, k, result, "done")
@@ -584,6 +615,8 @@ def request_list(c):
     rows = {row["id"]: dict(row, steps=[]) for row in c.execute("""
         select r.id,r.goal,r.created,r.state,r.mode,p.name as project,
                json_extract(v.config,'$.repo') as repo,
+               json_extract(v.config,'$.iteration') as iteration,
+               json_extract(v.config,'$.rounds') as rounds,
                json_extract(v.config,'$.status') as verdict,
                json_extract(v.config,'$.target') is not null as commissioned
         from runs r left join projects p on p.r=r.id left join reviews v on v.r=r.id
@@ -639,7 +672,9 @@ def state(r, sidebar=False):
             tasks.append(v)
         row = c.execute("select config from reviews where r=?", (r,)).fetchone()
         policy = json.loads(row[0]) if row else None
+        events=[dict(x) for x in c.execute("select * from events where r=? order by seq desc",(r,))]
         return dict(
+            activity=missions.activity(events),
             **extra,
             checkpoint=checkpoints.status(c, r, ROOT),
             controls=controls.get(c, r),
@@ -655,12 +690,7 @@ def state(r, sidebar=False):
             runs=runs,
             run=a,
             tasks=tasks,
-            events=[
-                dict(x)
-                for x in c.execute(
-                    "select * from events where r=? order by seq desc", (r,)
-                )
-            ],
+            events=events,
         )
 
 
@@ -733,6 +763,12 @@ def api(d):
             "approve_execution"
         ) is not True:
             raise ValueError("Approve Python execution for this run first.")
+        paths = engineering.inspection_paths(d.get("inspect", []))
+        repo = None
+        if paths:
+            if not d.get("target") or not d.get("repo"):
+                raise ValueError("Select a T3 checkout for file inspection")
+            repo = engineering.checkout(executable("t3"), d["target"], d["repo"])
         return create(
             d["goal"],
             d["src"],
@@ -740,11 +776,25 @@ def api(d):
             evaluation=d.get("review"),
             project=d.get("project"),
             settings=settings,
-            target=d.get("target"),
+            target=d.get("target"), repo=repo, inspect_files=paths,
         )
+    if op == "mission":
+        if not LIVE or d.get("confirmed") is not True or d.get("approve_t3") is not True:
+            raise ValueError("Approve the research mission and T3 engineering")
+        if d.get("reproduce") is True and d.get("approve_execution") is not True:
+            raise ValueError("Approve restricted independent Python execution")
+        repo=engineering.checkout(executable("t3"),d["target"],d["repo"])
+        if d.get("audit_target"):
+            if engineering.destination(d["audit_target"])==engineering.destination(d["target"]):
+                raise ValueError("Select a separate audit thread")
+            if engineering.checkout(executable("t3"),d["audit_target"],repo)!=repo:
+                raise ValueError("Audit checkout mismatch")
+        with db() as c:
+            return missions.start(c,d,repo,event)
     if op == "commission":
         if not LIVE or d.get("confirmed") is not True or d.get("approve_t3") is not True:
             raise ValueError("Approve live research and T3 delivery")
+        engineering.inspection_paths(d.get("inspect", []))
         repo = engineering.checkout(executable("t3"), d["target"], d["repo"])
         request_id = secrets.token_hex(6)
         with db() as c:
@@ -758,7 +808,7 @@ def api(d):
             nodes = plans.commission(proposal, d["worker"], d["reviewer"])
             return create(
                 d["goal"], d.get("src", ""), nodes, target=d["target"], repo=repo,
-                settings={"limit": d["limit"]}, request_id=request_id,
+                settings={"limit": d["limit"]}, request_id=request_id, inspect_files=d.get("inspect"),
                 evaluation=dict(worker=d["reviewer"], criteria=d["criteria"],
                                 rounds=d["rounds"], files={}, handoff=True),
             )
@@ -775,20 +825,25 @@ def api(d):
         planner = d.get("planner", "codex" if LIVE else "manual")
         if planner == "manual":
             return plans.local_plan(goal)
-        if planner not in providers.BIN or not LIVE:
+        if (planner not in providers.BIN and planner != providers.DESIGNER) or not LIVE:
             raise ValueError("Select an available planning CLI or use local planning")
         prompt_text = plans.planning_prompt(goal)
         if "research_rounds" in d:
             rounds = d["research_rounds"]
-            if type(rounds) is not int or not 0 <= rounds <= 3:
+            if type(rounds) is not int or not 0 <= rounds <= 20:
                 raise ValueError("Invalid repair count")
+            prompt_text = prompt_text.replace(
+                "End with one sink producing the requested result as one or more text files (a single answer.md is fine).",
+                "Independent branches may end separately. The design gate will merge all terminal outputs.")
             prompt_text += (
-                f"\nFor this commission return at most {min(12, 14 - 4 * rounds)} tasks. "
-                "Research and design only. End with a research synthesis for a separate "
-                "design review and T3 implementation. Do not implement."
+                "\nFor open research, decompose into two independent root hypotheses with competing causal "
+                "explanations, predictions, controls and falsifiers. Neither sees the other proposal. "
+                "Respect narrower objectives and explicit node limits. Use role names without provider names. "
+                "Avoid duplicate summaries. The design gate already performs synthesis. "
+                "Research and design only. Do not add a synthesis node or implement."
             )
         v = invoke(planner, prompt_text)
-        return plans.draft(json.loads(v[v.index("[") : v.rindex("]") + 1]))
+        return plans.draft(json.loads(v[v.index("[") : v.rindex("]") + 1]), branches="research_rounds" in d)
     with db() as c:
         a = c.execute("select * from runs where id=?", (r,)).fetchone()
         if op == "continue_research":
@@ -935,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if (
             self.headers.get("Host") == f"127.0.0.1:{PORT}"
-            and self.path in ("/communication.js", "/sidebar.js")
+            and self.path in ("/communication.js", "/sidebar.js", "/mission.js")
         ):
             return self.reply(
                 (BASE / self.path[1:]).read_bytes(), "text/javascript"
@@ -1011,7 +1066,7 @@ def main():
             threading.Thread(
                 target=checkpoints.watch, args=(ROOT,), name="checkpoints", daemon=True
             ).start()
-            for i in range(3):
+            for i in range(6):
                 threading.Thread(
                     target=work, name=f"worker-{i + 1}", daemon=True
                 ).start()
