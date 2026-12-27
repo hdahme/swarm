@@ -1,3 +1,4 @@
+import checkpoints
 import controls, providers
 import re
 import review
@@ -30,6 +31,8 @@ def db():
     c.row_factory = sqlite3.Row
     try:
         with c:
+            c.execute("pragma synchronous=FULL")
+            c.execute("pragma fullfsync=ON")
             c.execute("begin immediate")
             yield c
     finally:
@@ -60,12 +63,36 @@ def init():
         c.execute("create table if not exists projects(r text primary key,name text)")
         c.execute("create table if not exists reviews(r text primary key,config text)")
         controls.init(c)
-        for row in c.execute("select r,k from tasks where state='running'").fetchall():
-            event(c, *row, "interrupted", "Check previous attempt before retrying")
-        c.execute(
-            "update tasks set state='failed',output='Interrupted by restart. Check before retrying.' where state='running'"
-        )
+        checkpoints.init(c)
+        active = [r for (r,) in c.execute("select id from runs where state='active'")]
         c.execute("update runs set state='paused' where state='active'")
+        for r in active:
+            event(c, r, "", "checkpoint restored", "Paused after server restart")
+        for r, k in c.execute("select r,k from tasks where state='running'").fetchall():
+            pending = c.execute(
+                "select result from pending_results where r=? and k=?", (r, k)
+            ).fetchone()
+            if pending:
+                publish_staged(c, r, k, pending[0])
+                event(c, r, k, "saved response recovered")
+                continue
+            event(c, r, k, "interrupted", "Check previous attempt before retrying")
+            c.execute("insert or ignore into interrupted values(?,?)", (r, k))
+            c.execute(
+                "update tasks set state='failed',output='Interrupted by restart. Check before retrying.' where r=? and k=?",
+                (r, k),
+            )
+
+
+def publish_staged(c, r, k, result):
+    c.execute("savepoint publish")
+    try:
+        finish(c, r, k, result)
+    except (ValueError, TypeError, KeyError) as exc:
+        c.execute("rollback to publish")
+        finish(c, r, k, str(exc)[:400] or "Invalid response", True)
+    c.execute("release publish")
+    c.execute("delete from pending_results where r=? and k=?", (r, k))
 
 
 def project_path(name):
@@ -279,6 +306,7 @@ def finish(c, r, k, text, fail=False):
         "update tasks set state=?,output=? where r=? and k=?",
         ("failed" if fail else "done", text, r, k),
     )
+    c.execute("delete from drafts where r=? and k=?", (r, k))
     event(c, r, k, "failed" if fail else "published", text[:400] if fail else "")
     if fail:
         return
@@ -395,13 +423,20 @@ def work():
                 with db() as c:
                     audit_result(c, r, k, result, "done")
             else:
+                if not 1 <= len(result) <= 64000:
+                    raise ValueError("Expected 1–64,000 characters.")
                 with db() as c:
-                    finish(c, r, k, result)
+                    c.execute(
+                        "insert into pending_results values(?,?,?)", (r, k, result)
+                    )
+                with db() as c:
+                    publish_staged(c, r, k, result)
         except Exception as e:
             with db() as c:
                 if m == "audit":
                     audit_result(c, r, k, str(e)[:400], "failed")
                 else:
+                    c.execute("delete from pending_results where r=? and k=?", (r, k))
                     finish(c, r, k, str(e)[:400] or "Worker error", True)
 
 
@@ -440,10 +475,16 @@ def state(r):
                 and v["state"] == "ready"
             ):
                 v["prompt"] = prompt(c, r, v["k"])
+                draft = c.execute(
+                    "select body from drafts where r=? and k=?", (r, v["k"])
+                ).fetchone()
+                if draft:
+                    v["draft"] = draft[0]
             tasks.append(v)
         row = c.execute("select config from reviews where r=?", (r,)).fetchone()
         policy = json.loads(row[0]) if row else None
         return dict(
+            checkpoint=checkpoints.status(c, r, ROOT),
             controls=controls.get(c, r),
             audits=[
                 dict(x)
@@ -483,6 +524,12 @@ def api(d):
             templates={g: template(g) for g in GOALS},
             goals=GOALS,
         )
+    if op == "checkpoint":
+        with db() as c:
+            if not c.execute("select 1 from runs where id=?", (r,)).fetchone():
+                raise ValueError("Unknown run")
+            event(c, r, "", "checkpoint requested")
+        return checkpoints.backup(ROOT)
     if op == "state":
         return state(r)
     if op in ("download", "save_project"):
@@ -582,6 +629,16 @@ def api(d):
                 ).fetchone()
             ):
                 raise ValueError("Restart with --live to resume automatic tasks.")
+            if op == "resume" and d.get("retry_interrupted") is True:
+                for (key,) in c.execute(
+                    "select k from interrupted where r=?", (r,)
+                ).fetchall():
+                    if c.execute(
+                        "update tasks set state='ready',output='' where r=? and k=? and state='failed' and attempt<3",
+                        (r, key),
+                    ).rowcount:
+                        c.execute("delete from interrupted where r=? and k=?", (r, key))
+                        event(c, r, key, "retry approved after restart")
             c.execute(
                 "update runs set state=? where id=?",
                 ("paused" if op == "pause" else "active", r),
@@ -589,6 +646,17 @@ def api(d):
             event(c, r, "", op)
             return True
         t = c.execute("select * from tasks where r=? and k=?", (r, k)).fetchone()
+        if (
+            op == "draft"
+            and t
+            and t["state"] == "ready"
+            and a["mode"] != "demo"
+            and json.loads(t["spec"])["worker"] == "manual"
+        ):
+            if not isinstance(d["text"], str) or len(d["text"]) > 64000:
+                raise ValueError("Draft too long")
+            c.execute("insert or replace into drafts values(?,?,?)", (r, k, d["text"]))
+            return True
         if t and a["state"] == "active":
             if (
                 op == "submit"
@@ -609,6 +677,7 @@ def api(d):
                 c.execute(
                     "update tasks set state='ready',output='' where r=? and k=?", (r, k)
                 )
+                c.execute("delete from interrupted where r=? and k=?", (r, k))
                 event(c, r, k, "retry")
                 return True
     raise ValueError("Action unavailable. Check task status.")
@@ -628,6 +697,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if (
+            self.headers.get("Host") == f"127.0.0.1:{PORT}"
+            and self.path == "/communication.js"
+        ):
+            return self.reply(
+                (BASE / "communication.js").read_bytes(), "text/javascript"
+            )
         if self.headers.get("Host") != f"127.0.0.1:{PORT}" or self.path != "/":
             return self.send_error(404)
         self.reply(
@@ -655,14 +731,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def show_workspace(port, live, pid, existing=False):
-    url = f"http://127.0.0.1:{port}/#new"
+    resume = "--resume" in sys.argv
+    url = f"http://127.0.0.1:{port}/" + ("#resume" if resume else "#new")
     status = "already running" if existing else "started"
     mode = "live" if live else "manual"
     print(f"Swarm {status} in {mode} mode (PID {pid}). Open {url}", flush=True)
     if existing and live != LIVE:
         print("Mode unchanged. Stop the existing server before switching modes.")
         return 1
-    if "--open" in sys.argv:
+    if "--open" in sys.argv or resume:
         import webbrowser
 
         webbrowser.open(url)
@@ -695,6 +772,9 @@ def main():
             lock.truncate(0)
             json.dump(dict(port=PORT, live=LIVE, pid=os.getpid()), lock)
             lock.flush()
+            threading.Thread(
+                target=checkpoints.watch, args=(ROOT,), name="checkpoints", daemon=True
+            ).start()
             for i in range(3):
                 threading.Thread(
                     target=work, name=f"worker-{i + 1}", daemon=True

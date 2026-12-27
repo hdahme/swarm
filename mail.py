@@ -36,10 +36,25 @@ def api(op, **args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=["runs", "check", "read", "submit", "reply", "ack"]
+        "action",
+        choices=[
+            "runs",
+            "check",
+            "read",
+            "submit",
+            "reply",
+            "ack",
+            "checkpoint",
+            "resume",
+        ],
     )
     parser.add_argument("run", nargs="?")
     parser.add_argument("task", nargs="?")
+    parser.add_argument(
+        "--retry-interrupted",
+        action="store_true",
+        help="On resume, retry interrupted tasks. This may repeat charges or rerun experiments.",
+    )
     a = parser.parse_args()
     if a.action == "runs":
         for r in api("state")["runs"]:
@@ -47,6 +62,13 @@ def main():
         return
     if not a.run:
         parser.error("Specify a run ID")
+    if a.action == "checkpoint":
+        print("Database copied", api("checkpoint", r=a.run))
+        return
+    if a.action == "resume":
+        api("resume", r=a.run, retry_interrupted=a.retry_interrupted)
+        print("Resumed", a.run)
+        return
     data = api("state", r=a.run)
     if a.action == "check":
         print(data["run"]["state"])

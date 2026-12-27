@@ -126,6 +126,27 @@ For a manual review, submit JSON like this.
 
 Use `pass` or `revise` and include evidence. The investigation question is optional.
 
+## Recover after a crash
+
+Run `./run --live --resume` to open the newest paused run (or `./run --resume` for manual mode). Run history lets you select another. Opening the dashboard starts no provider work.
+
+- **Resume** continues the queue. Completed tasks, messages, files, approvals and spent attempts survive. Manual responses autosave after a short pause in typing. Check for **Draft saved** before closing a tab.
+- **Resume & retry interrupted** also requeues interrupted tasks with attempts left. Check the earlier work first. A CLI could have used quota before the interruption. Recovered workers receive a fresh prompt using saved evidence. Swarm cannot restore a provider's unfinished generation or an experiment's process memory.
+- **Checkpoint** makes an immediate database copy. Swarm commits state changes to SQLite as they happen and saves returned task results before processing them. It also checks for changes every 30 seconds and keeps two integrity-checked copies of the whole database under `SWARM_HOME/checkpoints` (default `.local/checkpoints`). They contain private inputs and drafts. They share the same disk and exclude external Git workspaces.
+- If the primary database is damaged, preserve it and the checkpoint directory. Copy a known-good `latest.db` or `previous.db` to `state.db` inside a fresh directory. Point `SWARM_HOME` at that directory and start in manual mode to inspect it. An older copy can omit recent calls or approvals.
+
+With the server running, use `python3 mail.py runs`, `python3 mail.py checkpoint RUN` and `python3 mail.py resume RUN`. Append `--retry-interrupted` only after checking interrupted tasks.
+
+## Agent communication
+
+The force graph below the task graph uses recorded inbox deliveries. Choose **Expand** for a larger view. Switch between task roles and workers, drag nodes to separate them, or select one to filter its handoffs.
+
+- Every delivered report draws a separate curved arrow. Replies bend the other way. A loop shows a handoff between tasks grouped under the same worker. Hover over a curve for its message length, route count and time. Click it to locate the message, then select the message to inspect its source.
+- Thicker curves indicate longer reports and more deliveries in that direction. Both effects use logarithmic scaling so large bundles stay readable.
+- Larger nodes are more central. Swarm computes weighted PageRank using the number of deliveries between each pair in both directions. Internal loops do not increase centrality. The number inside the node counts sends plus receipts. Select a node to see its centrality share.
+
+A delivered report counts even while the recipient waits for other inputs. The graph excludes activity inside provider sessions.
+
 ## Local operation and limits
 
 - **Storage.** One Python process serves the dashboard on IPv4 loopback. SQLite stores runs, messages, artifacts and events as unencrypted text in `.local/state.db`. Set `SWARM_HOME` to change the state directory or `PORT` to change the port. Keep the server local.
