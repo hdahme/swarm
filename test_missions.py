@@ -268,3 +268,88 @@ class MissionTests(unittest.TestCase):
         )
         self.assertEqual(self.get()["iteration"], 0)
         self.assertIn("leak", self.claim("director_")[1])
+
+    def test_director_contract(self):
+        fields = ["action","reason","reflection","protocol"]
+        data = dict(action="test",reason="compare",reflection="learn",protocol="x"*6500)
+        self.assertEqual(missions.structured(json.dumps(data),fields),data)
+        for bad, expected in [({}, "protocol must be text"), (" ", "protocol empty"),
+                              ("z"*24001, "protocol length 24001 exceeds 24000")]:
+            with self.assertRaisesRegex(ValueError, expected):
+                missions.structured(json.dumps(dict(data,protocol=bad)), fields)
+        with self.assertRaisesRegex(ValueError, "protocol missing"):
+            missions.structured("{}",fields)
+        schema=missions.director_schema()
+        self.assertEqual(set(schema["required"]),set(fields+["idea","reopen"]))
+        self.assertFalse(schema["additionalProperties"])
+
+    def test_director_cli_enforces_schema(self):
+        def launch(args, **kwargs):
+            self.assertEqual(args[-1], "-")
+            schema=json.loads(Path(args[args.index("--output-schema")+1]).read_text())
+            self.assertEqual(schema,missions.director_schema())
+            Path(args[args.index("-o")+1]).write_text("ok")
+            from unittest.mock import Mock
+            return Mock(returncode=0, communicate=Mock(return_value=("", "")))
+        with patch("app.subprocess.Popen",side_effect=launch):
+            self.assertEqual(app.invoke(app.providers.DESIGNER, "decide",
+                schema=missions.director_schema()), "ok")
+
+    def test_local_format_recovery(self):
+        self.start()
+        self.ideas()
+        key,_=self.claim("director_")
+        obj=dict(action="test",idea="idea_0_a",reason="compare",
+                 reflection=["alternative retained"],protocol={"control":"cash","cost":0.01})
+        self.finish(key,"```json\n"+json.dumps(obj)+"\n```")
+        self.assertEqual(json.loads(self.get()["protocol"]),obj["protocol"])
+        self.assertEqual(self.get()["status"],"challenging")
+        self.assertEqual(app.state(self.r)["controls"]["used"],4)
+        self.assertTrue(any(e["t"]=="format repaired" for e in app.state(self.r)["events"]))
+
+    def test_repair_resubmits_only_invalid_task(self):
+        self.start()
+        self.ideas()
+        key,_=self.claim("director_")
+        draft=dict(action="test",idea="idea_0_b",reason="specific draft",reflection="risk")
+        with app.db() as c:
+            app.publish_staged(c,self.r,key,json.dumps(draft))
+            c.execute("update dispatch_queue set due=0")
+        app.init()
+        retry,prompt=self.claim("director_")
+        self.assertEqual(retry,key)
+        self.assertIn("protocol missing",prompt)
+        self.assertIn("specific draft",prompt)
+        self.assertEqual(self.get()["journal"],[])
+        self.finish(retry,dict(draft,protocol="freeze control"))
+        state=app.state(self.r)
+        self.assertEqual(len(self.get()["journal"]),1)
+        self.assertEqual([t["attempt"] for t in state["tasks"][:3]],[1,1,1])
+        self.assertTrue(any(e["t"]=="response recovered" for e in state["events"]))
+        self.assertNotIn("protocol missing",self.claim("challenge_")[1])
+
+    def test_repair_budget_cannot_bypass_approval(self):
+        self.start()
+        self.ideas()
+        self.decide("test")
+        for _ in range(4):
+            key,_=self.claim("challenge_")
+            with app.db() as c:
+                app.publish_staged(c,self.r,key,json.dumps(dict(
+                    decision=["approve"],evidence="check",protocol="foo")))
+                c.execute("update dispatch_queue set due=0")
+        self.assertIsNone(app.claim())
+        self.assertEqual(self.get()["iteration"],0)
+        self.assertEqual(app.state(self.r)["tasks"][-1]["state"],"failed")
+
+    def test_claude_schema_and_result(self):
+        import response_recovery
+        from unittest.mock import Mock
+        schema=response_recovery.contract("challenge_1")
+        obj=dict(decision="revise",protocol="test",evidence="counterexample")
+        def launch(args, **kwargs):
+            self.assertEqual(json.loads(args[args.index("--json-schema")+1]),schema)
+            return Mock(returncode=0,communicate=Mock(return_value=(
+                json.dumps(dict(structured_output=obj,result="")),"")))
+        with patch("app.subprocess.Popen",side_effect=launch):
+            self.assertEqual(json.loads(app.invoke(app.providers.CRITIC,"review",schema=schema)),obj)

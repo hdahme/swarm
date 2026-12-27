@@ -509,6 +509,10 @@
       .missionItem, .mission details {border-top:1px solid var(--line);padding:10px 0}
       .missionItem button {white-space:normal;text-align:left}
       .mission summary {cursor:pointer;font-weight:600}
+      .handoff {margin:12px 0;padding:12px 16px;background:#edf6f3;border-left:3px solid #14796b;border-radius:6px;line-height:1.55}
+      .laneCards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;margin:14px 0}
+      .laneCards article {background:#f5f7fa;border-radius:12px;padding:14px;overflow-wrap:anywhere}
+      .laneCards .row {margin:10px 0}
       #missionForm input[type=checkbox] {width:auto}
     </style>
   </head>
@@ -593,7 +597,7 @@
           <h3>Agent communication</h3>
           <div class="row"><small id="linkCount"></small>
             <select aria-label="Group communications" id="groupBy">
-              <option value="role">Task roles</option><option value="worker">Workers &amp; models</option>
+              <option value="function">By function</option><option value="role">Individual tasks</option><option value="worker">Workers &amp; models</option>
             </select><button id="netExpand" aria-expanded="false" class="tiny">Expand</button><button id="netReset" class="tiny">Reset</button>
           </div>
         </div>
@@ -601,7 +605,7 @@
           <div style="overflow:auto"><svg viewBox="0 0 900 520" id="network" aria-label="Directed handoffs"></svg></div>
           <aside><strong id="networkTitle"></strong><div id="deliveries"></div></aside>
         </div>
-        <div class="row foot"><small>Each curve is one delivery. Thicker curves show longer messages and busier routes. Node size shows centrality. Numbers count sends and receipts. Select a node to filter or a curve to find its message.</small></div>
+        <div class="row foot"><small>Each arrow combines deliveries in one direction. Width scales with delivery count. Node size shows centrality. Numbers count sends and receipts. Select a node to filter or an arrow to find its latest message.</small></div>
       </div>
       <div class="panel feed">
         <div class="bar spread">
@@ -739,13 +743,14 @@
         <label>Optional separate T3 audit thread<input name="audit_target" placeholder="One extra audit per delivery, same checkout"></label>
         <label>Context shared with workers<textarea name="src" maxlength="40000"></textarea></label>
         <div class="missionStats">
-          <label>Researchers<input type="number" required name="breadth" value="3" min="2" max="6"></label>
+          <label>Researchers<input type="number" required name="breadth" value="8" min="2" max="8"></label>
+          <label>Trial lanes<input type="number" required name="lanes" value="1" min="1" max="4"></label>
           <label>Waves<input type="number" required name="waves" value="4" min="1" max="20"></label>
           <label>T3 deliveries<input type="number" required name="deliveries" value="8" min="1" max="20"></label>
           <label>Attempts<input type="number" required name="limit" value="60" min="1" max="100"></label>
           <label>Hours<input type="number" required name="hours" value="72" min="1" max="720"></label>
         </div>
-        <small>Codex Astra and Claude Opus · parallel proposals, serialized engineering. Attempts include retries and T3. No dollar cap.</small>
+        <small>Codex Astra and Claude Opus · Use 2–4 lanes for parallel T3 children with a dedicated research folder and one latest.csv review path. Attempts include retries and T3. No dollar cap.</small>
         <label><input name="gemini" type="checkbox"> Add Gemini via Antigravity to waves of three or more</label>
         <label><input name="memory" type="checkbox" checked> Share prior project findings with workers</label>
         <label><input name="reproduce" type="checkbox"> Authorize isolated Python reproduction for each trial</label>
@@ -1093,6 +1098,7 @@
           '</section>';
       }
       function render() {
+        const review = data.review;
         let a = data.run,
           T = data.tasks,
           done = T.filter((t) => t.state === "done").length;
@@ -1132,8 +1138,7 @@
         if (saved || a.project) $("meta").insertAdjacentHTML("beforeend",
           "<small>" + esc(saved ? "Saved to " + saved.detail : a.project) + "</small>");
         $("title").textContent = a.goal;
-        const review = data.review;
-        $("missionView").innerHTML=missionConsole(review,T,data.activity,esc);
+        $("missionView").innerHTML=missionConsole(review,T,{...data.activity,runState:a.state,verdict:review?.status,events:data.events,steps:data.requests?.find(r=>r.id===a.id)?.steps,receipts:data.events.filter(e=>e.t==="model usage").map(e=>({...JSON.parse(e.detail),key:e.k}))},esc);
         const control = data.controls;
         $("limits").innerHTML = a.mode==="demo" ? "" :
           '<div class="panel" style="padding:12px;margin-bottom:12px"><div class="row spread"><small>' +

@@ -61,6 +61,10 @@ def inspect(binary, target, repo=None):
 
 def request(c, r, k, policy, node):
     goal = c.execute("select goal from runs where id=?", (r,)).fetchone()[0]
+    if policy.get("batch"):
+        import parallel
+        if k.startswith("map_"):return parallel.request(r,k,policy,goal)
+        policy=parallel.scoped(policy,k)
     if policy.get("mission") and k.startswith("independent_"):
         return ("Independent verification only. Do not edit files, change automation, use credentials, "
                 "make purchases, contact external systems or run untrusted project code. Work only in the "

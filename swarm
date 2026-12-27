@@ -54,6 +54,7 @@ def main():
     m.add_argument("--source",type=Path)
     m.add_argument("--hours",type=int,default=72)
     m.add_argument("--waves",type=int,default=4)
+    m.add_argument("--lanes",type=int,default=1)
     m.add_argument("--breadth",type=int,default=3)
     m.add_argument("--deliveries",type=int,default=8)
     m.add_argument("--limit",type=int,default=60)
@@ -80,7 +81,7 @@ def main():
         if not a.thread:
             parser.error("Provide --thread outside T3")
         args=dict(goal=a.goal,criteria=a.criteria,repo=str(Path(a.repo).expanduser().resolve()),
-                  target=a.thread,audit_target=a.audit_thread,hours=a.hours,waves=a.waves,breadth=a.breadth,deliveries=a.deliveries,
+                  target=a.thread,audit_target=a.audit_thread,hours=a.hours,waves=a.waves,lanes=a.lanes,breadth=a.breadth,deliveries=a.deliveries,
                   limit=a.limit,inspect=engineering.inspection_paths(a.inspect),memory=not a.no_memory,
                   gemini=a.gemini,reproduce=a.reproduce)
         if not a.execute:

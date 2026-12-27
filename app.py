@@ -1,5 +1,6 @@
 import engineering
 import missions
+import response_recovery as recovery
 import checkpoints
 import controls, providers
 import re
@@ -100,9 +101,17 @@ def init():
 def publish_staged(c, r, k, result):
     c.execute("savepoint publish")
     try:
-        finish(c, r, k, result)
-    except (ValueError, TypeError, KeyError) as exc:
+        mission = missions.policy(c,r)
+        normalized = recovery.normalize(k,result) if mission else result
+        if normalized != result:
+            event(c,r,k,"format repaired","Normalized JSON before validation")
+        finish(c, r, k, normalized)
+        if mission and recovery.last(c,r,k):
+            event(c,r,k,"response recovered","Corrected response passed validation")
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
         c.execute("rollback to publish")
+        if missions.policy(c,r):
+            recovery.remember(c,r,k,str(exc),result)
         finish(c, r, k, str(exc)[:400] or "Invalid response", True)
     c.execute("release publish")
     c.execute("delete from pending_results where r=? and k=?", (r, k))
@@ -473,7 +482,7 @@ def deliver_dependents(c, r, k):
         event(c, r, "", "complete")
 
 
-def invoke(w, msg, cents=0, receipt=None):
+def invoke(w, msg, cents=0, receipt=None, *, schema=None):
     if not LIVE or not providers.valid(w) or w == "manual":
         raise ValueError("Model unavailable")
     with tempfile.TemporaryDirectory() as d:
@@ -485,6 +494,12 @@ def invoke(w, msg, cents=0, receipt=None):
         }
         binary = executable(providers.BIN[w.split(":")[0]])
         args, msg = providers.prepare(w, binary, out, msg, env, cents)
+        if schema is not None and w == providers.CRITIC:
+            args.extend(["--json-schema",json.dumps(schema)])
+        elif schema is not None and w == providers.DESIGNER:
+            contract = Path(d) / "contract.json"
+            contract.write_text(json.dumps(schema))
+            args[-1:-1] = ["--output-schema", str(contract)]
         p = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
@@ -577,7 +592,12 @@ def work():
                 result = DEMO[k]
             else:
                 receipt = {}
-                result = invoke(w, q, cfg["cents"], receipt)
+                schema = None
+                if w in (providers.DESIGNER,providers.CRITIC) and m != "audit" and recovery.contract(k):
+                    with db() as c:
+                        if missions.policy(c, r):
+                            schema = recovery.contract(k)
+                result = invoke(w, q, cfg["cents"], receipt, schema=schema)
                 if receipt:
                     with db() as c:
                         event(c, r, k, "model usage", json.dumps(receipt))

@@ -40,21 +40,49 @@ function messageCurve({from:a,to:b,lane,route}) {
     point(b,Math.atan2(y-b.y,x-b.x),b.r+3);
 }
 
-function messageWeight(characters, count) {
-  return Math.min(6,1.2+.65*Math.log2(count)+.66*Math.log2(1+characters/300));
+function messageWeight(characters,count,peak=12) {
+  // A common scale within this run. Text length stays in the inspector.
+  return 1.4+7.6*(count-1)/Math.max(1,peak-1,count-1);
 }
 
-// Force-directed layout of recorded inbox deliveries. No planned edges.
+function functionGroup(t) {
+  const id=t.id.split("_")[0];
+  if(["idea","research","sources"].includes(id))return "Discover";
+  if(["director","design","plan","challenge","closure"].includes(id))return "Decide";
+  if(["map","trial","deliver","build"].includes(id)||t.worker==="t3")return "Execute";
+  if(["audit","judge","replay","adversary","independent"].includes(id))return "Verify";
+  if(/review|audit|test|critic|verify/i.test(t.role))return "Verify";
+  if(/plan|design|lead|director/i.test(t.role))return "Decide";
+  return /research|source|idea/i.test(t.role)?"Discover":"Execute";
+}
+
+function anchors(nodes) {
+  const groups=["Discover","Decide","Execute","Verify","Models"].map(label=>({
+    label,items:nodes.filter(n=>n.group===label).sort((a,b)=>a.key.localeCompare(b.key,undefined,{numeric:true}))
+  })).filter(g=>g.items.length);
+  const height=Math.max(520,...groups.map(g=>120*g.items.length+100));
+  groups.forEach((g,i)=>{
+    g.x=900*(i+.5)/groups.length;
+    g.items.forEach((n,j)=>{
+      n.ax=g.x+(j%2?1:-1)*(g.items.length>1?17:0);
+      n.ay=48+(height-62)*(j+.5)/g.items.length;
+      if(!n.placed){n.x=n.ax;n.y=n.ay;n.placed=true}
+    });
+  });
+  return {groups,height};
+}
+
 function communicationPanel() {
   const svg = $("network"), list = $("deliveries"), group = $("groupBy");
   const colors = {codex:"#6450bd",claude:"#b65a30",manual:"#14796b",
-    antigravity:"#2866bb",opencode:"#a13d79",experiment:"#7a6a26",demo:"#187968"};
+    t3:"#087a75",antigravity:"#2866bb",opencode:"#a13d79",experiment:"#7a6a26",demo:"#187968"};
   let run, selected, vertices=[], links=[], deliveries=[], drag, frame, ticks;
-  const width=900, height=520;
+  const width=900; let height=520;
   const score=n=>(100*n.rank).toFixed(1)+"% centrality";
   const name = t => data.run.mode==="demo" ? "demo" : t.worker.split(":")[0];
   const short = s => s.length>22?s.slice(0,21)+"…":s;
-  const identity = t => group.value==="worker" ? t.worker : t.id;
+  const role=t=>t.role.split(" · ")[0];
+  const identity = t => group.value==="worker" ? t.worker : group.value==="function" ? functionGroup(t)+"/"+role(t) : t.id;
   function renderList() {
     const rows=deliveries.filter(e=>!selected || e.from===selected || e.to===selected);
     $("linkCount").textContent=deliveries.length+" deliveries · "+links.length+" routes";
@@ -69,13 +97,14 @@ function communicationPanel() {
       n.el.setAttribute("transform","translate("+n.x+","+n.y+")");
       n.el.querySelector("circle").setAttribute("stroke",n===selected?"#251c47":"#fff");
     }
-    for(const e of deliveries) e.el.setAttribute("d",messageCurve(e));
+    for(const e of links) e.el.setAttribute("d",messageCurve(e));
   }
   function highlight(seq) {
-    for(const e of deliveries) {
-      const active=seq ? seq===e.seq : !selected||selected===e.from||selected===e.to;
-      e.el.style.opacity=active?(seq?1:.78):.09;
-      e.el.setAttribute("stroke",seq===e.seq?"#34188e":"#8877ba");
+    const focus=seq && deliveries.find(e=>e.seq===seq)?.route;
+    for(const e of links) {
+      const active=focus ? focus===e : !selected||selected===e.from||selected===e.to;
+      e.el.style.opacity=active?(focus?1:.66):.07;
+      e.el.setAttribute("stroke",focus===e?"#34188e":"#8877ba");
       e.el.style.cursor="pointer";
     }
     for(const b of list.children) b.classList.toggle("lit",!!seq&&b.dataset.message===seq);
@@ -87,24 +116,8 @@ function communicationPanel() {
   }
   function step() {
     for (const n of vertices) {
-      n.vx+=(width/2-n.x)*.006;
-      n.vy+=(height/2-n.y)*.011;
-    }
-    for (let i=0;i<vertices.length;i++) for (let j=0;j<i;j++) {
-      const a=vertices[i],b=vertices[j],x=b.x-a.x||.01,y=b.y-a.y||.01;
-      const d=Math.max(1,Math.hypot(x,y));
-      const f=Math.min(15,26000/(d*d)+Math.max(0,105-d)*.12)/d;
-      a.vx-=x*f; a.vy-=y*f; b.vx+=x*f; b.vy+=y*f;
-      if(Math.abs(x)<174 && Math.abs(y)<100) {
-        const dy=Math.sign(y)*(100-Math.abs(y))*.15;
-        a.vy-=dy; b.vy+=dy;
-      }
-    }
-    for(const {from:a,to:b,count} of links) {
-      if(a===b) continue;
-      const x=b.x-a.x,y=b.y-a.y,d=Math.hypot(x,y)||1;
-      const f=(d-220)*.019*Math.min(2,Math.sqrt(count))/d;
-      a.vx+=x*f; a.vy+=y*f; b.vx-=x*f; b.vy-=y*f;
+      n.vx+=(n.ax-n.x)*.15;
+      n.vy+=(n.ay-n.y)*.15;
     }
     for(const n of vertices) {
       n.vx*=.74; n.vy*=.74;
@@ -119,7 +132,7 @@ function communicationPanel() {
   }
   function settle() {
     cancelAnimationFrame(frame);
-    ticks=135;
+    ticks=36;
     if(matchMedia("(prefers-reduced-motion: reduce)").matches) {
       while(ticks-->0) step();
       paint();
@@ -139,7 +152,7 @@ function communicationPanel() {
       if(!map.has(k)) {
         const a=map.size*2.4;
         const n=vertices.find(v=>v.key===k)||{key:k,x:450+290*Math.cos(a),y:260+165*Math.sin(a),vx:0,vy:0};
-        Object.assign(n,{sent:0,got:0,loops:0,provider:name(t),label:group.value==="worker" ? (name(t)==="demo"?"Demo":k) : t.role});
+        Object.assign(n,{sent:0,got:0,loops:0,group:group.value==="worker"?"Models":functionGroup(t),provider:name(t),label:group.value==="function"?role(t):group.value==="worker" ? (name(t)==="demo"?"Demo":k) : t.role});
         map.set(k,n);
       }
       return map.get(k);
@@ -159,15 +172,25 @@ function communicationPanel() {
     }
     vertices=[...map.values()];links=[...pairs.values()];
     rankAgents(vertices,links);
+    const layout=anchors(vertices);
+    height=layout.height;
+    svg.setAttribute("viewBox","0 0 900 "+height);
+    svg.style.minHeight=(height*.76)+"px";
+    const peak=Math.max(1,...links.map(e=>e.count));
+    for(const route of links){
+      const e=deliveries.find(e=>e.route===route);
+      Object.assign(route,{seq:e.seq,lane:0,route:{count:1}});
+    }
     svg.innerHTML='<defs><marker id="tip" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z" fill="#625098"/></marker></defs>'+
-      deliveries.map(e=>'<path data-edge="'+e.seq+'" fill="none" stroke-width="'+messageWeight(e.source.output.length,e.route.count)+'" marker-end="url(#tip)"><title>'+
-      esc(e.source.role+' → '+e.target.role+' · '+e.source.output.length.toLocaleString()+' characters · '+e.route.count+' on this route · '+new Date(e.at*1000).toLocaleTimeString())+'</title></path>').join("")+
+      layout.groups.map(g=>'<rect x="'+(g.x-450/layout.groups.length+4)+'" y="4" width="'+(900/layout.groups.length-8)+'" height="'+(height-8)+'" rx="16" fill="#e6edf0" opacity=".36"/><text x="'+g.x+'" y="30" style="font-size:12px;letter-spacing:2px;fill:#5b706c">'+g.label.toUpperCase()+'</text>').join("")+
+      links.map(e=>'<path data-edge="'+e.seq+'" fill="none" stroke-width="'+messageWeight(0,e.count,peak)+'" marker-end="url(#tip)"><title>'+
+      esc(e.from.label+' → '+e.to.label+' · '+e.count+' deliveries')+'</title></path>').join("")+
       vertices.map((n,i)=>{
         return '<g tabindex="0" role="button" data-v="'+i+'" aria-label="'+esc(n.label)+'"><title>'+esc(n.label+' · '+n.provider+' · '+score(n)+' · '+n.sent+' sent / '+n.got+' received')+
           '</title><circle r="'+n.r+'" fill="'+colors[n.provider]+'" stroke-width="3"/><text y="5" fill="white">'+(n.sent+n.got)+'</text><text y="'+(n.r+18)+'" class="roleLabel">'+esc(short(n.label))+'</text></g>';
       }).join("") + (vertices.length?"":'<text x="450" y="260" fill="#63736e">Waiting for the first delivery</text>');
     const edges=svg.querySelectorAll("path[marker-end]");
-    deliveries.forEach((e,i)=>{
+    links.forEach((e,i)=>{
       e.el=edges[i];
       e.el.onpointerenter=()=>highlight(e.seq);
       e.el.onpointerleave=()=>highlight(null);
@@ -193,7 +216,7 @@ function communicationPanel() {
     const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
     if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)drag.moved=true;
     if(drag.moved) {
-      drag.node.x=p.x;drag.node.y=p.y;constrain(drag.node);
+      drag.node.x=p.x;drag.node.y=p.y;constrain(drag.node);drag.node.ax=drag.node.x;drag.node.ay=drag.node.y;
       settle();
     }
   };

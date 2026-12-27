@@ -130,6 +130,8 @@ def decode(worker, out, stdout, receipt=None):
         receipt.update(requested=worker, effort="high")
     if worker == CRITIC:
         data = json.loads(stdout)
+        if isinstance(data.get("structured_output"),dict):
+            data["result"]=json.dumps(data["structured_output"],ensure_ascii=False)
         if data.get("is_error") or not isinstance(data.get("result"), str):
             raise ValueError("Claude did not return a successful result")
         receipt["reported"] = list(data.get("modelUsage") or {})

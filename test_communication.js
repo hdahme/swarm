@@ -29,8 +29,17 @@ test("repeated messages and self deliveries have distinct curved lanes",()=>{
   assert.ok(bend(a,b)>200 && bend(b,a)<200);
 });
 
-test("stroke width responds to both volume and frequency",()=>{
-  assert.ok(messageWeight(500,1)>messageWeight(100,1));
-  assert.ok(messageWeight(500,3)>messageWeight(500,1));
-  assert.ok(messageWeight(64000,100)<=6);
+test("route width scales linearly with frequency regardless of text length",()=>{
+  assert.equal(messageWeight(500,1),messageWeight(100,1));
+  assert.ok(Math.abs(messageWeight(0,3,5)-5.2)<1e-10);
+  assert.ok(messageWeight(64000,100)<=9);
+});
+test("stable functional columns and enough space for long histories",()=>{
+  const nodes=["judge_4","director_1","idea_1","trial_2",...Array.from({length:21},(_,i)=>"audit_"+i)].map(key=>({key,group:graph.functionGroup({id:key})}));
+  const {height}=graph.anchors(nodes);
+  assert.ok(height>2000);
+  assert.ok(nodes[2].ax<nodes[1].ax && nodes[1].ax<nodes[3].ax && nodes[3].ax<nodes[0].ax);
+  const pos=nodes.map(n=>n.ay);
+  graph.anchors([...nodes].reverse());
+  assert.deepEqual(nodes.map(n=>n.ay),pos);
 });
