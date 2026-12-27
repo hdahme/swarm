@@ -478,3 +478,19 @@ def local_plan(goal):
             )
         ]
     return draft(nodes)
+
+
+def commission(proposal, worker, reviewer):
+    """Keep generated research upstream of the fixed design and review gates."""
+    research = draft(proposal)
+    ids = {n["id"]: f"research_{i}" for i, n in enumerate(research)}
+    parents = {p for n in research for p in n["after"]}
+    sink = next(ids[n["id"]] for n in research if n["id"] not in parents)
+    nodes = [
+        dict(n, id=ids[n["id"]], after=[ids[p] for p in n["after"]], worker=worker)
+        for n in research
+    ]
+    request, reply, ack = template(COMMISSION, worker)[-3:]
+    request["after"] = [sink]
+    reply["worker"] = reviewer
+    return validate([*nodes, request, reply, ack])

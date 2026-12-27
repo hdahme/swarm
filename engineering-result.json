@@ -4,7 +4,7 @@
   "required": ["request_id", "status", "changes", "checks", "limitations"],
   "properties": {
     "request_id": {"type": "string"},
-    "status": {"type": "string", "enum": ["ready", "blocked"]},
+    "status": {"type": "string", "enum": ["ready", "partial", "blocked"]},
     "changes": {"type": "string"},
     "checks": {"type": "string"},
     "limitations": {"type": "string"}

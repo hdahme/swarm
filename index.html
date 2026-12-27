@@ -150,12 +150,6 @@
       .green {
         color: var(--green);
       }
-      #history {
-        max-width: 28vw;
-        border: 0;
-        background: #f4f5f2;
-        font-size: 13px;
-      }
       .panel {
         background: white;
         border: 1px solid var(--line);
@@ -433,9 +427,6 @@
         .progress {
           width: 50px;
         }
-        #history {
-          max-width: 24vw;
-        }
       }
       .draft-actions {
         position: sticky;
@@ -479,10 +470,44 @@
       body:has(#communication.expanded) {overflow:hidden}
       #checkpoint {margin:12px 0;overflow-wrap:anywhere}
       @media(max-width:850px){#traffic {grid-template-columns:100%}}
+      #workspace {display:grid;grid-template-columns:280px minmax(0,1fr)}
+      #workspace main {width:100%;min-width:0;padding:26px clamp(16px,2vw,36px)}
+      #rail {position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;
+        background:#f1f2ef;border-right:1px solid var(--line);padding:22px 12px 0;gap:14px}
+      #railTop {padding:0 5px;font-size:15px}
+      #findRequest {min-width:0;width:100%;padding:9px 11px;background:#ffffffcf;font-size:13px}
+      #requests {overflow:auto;flex:1;font-size:13px;color:#636966;padding-bottom:32px}
+      #requests section {margin:0 0 12px}
+      #requests button {display:flex;align-items:center;text-align:left;gap:8px;width:100%;
+        border:0;background:transparent;padding:8px 10px;min-width:0;color:#333a38}
+      #requests button:hover {background:#e6e9e5}
+      #requests button:focus-visible {outline-offset:-3px}
+      #requests .projectRow b,.requestStep span:nth-child(2) {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      #requests .requestRow {display:grid;grid-template-columns:1fr auto;gap:5px;margin:2px 0;padding:10px 12px}
+      #requests .requestRow[aria-current=true] {background:white;box-shadow:inset 0 0 0 1px #d9dcd6,0 1px 2px #1f302508}
+      .requestTitle {grid-column:1/-1;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+      #requests small {font-size:11px}
+      #requests .requestStep {font-size:12px;padding:6px 10px 6px 20px}
+      .requestStep span:first-child {width:12px;color:#848b87}
+      .requestStep[data-state=done] span:first-child {color:var(--green)}
+      .requestStep[data-state=running] span,.requestStep[data-state=ready] span {color:#6843b6}
+      .requestStep[data-state=failed] span {color:#ac382d}
+      #workspace.folded {grid-template-columns:minmax(0,1fr)}
+      #workspace.folded #rail {display:none}
+      #pending {padding:40px;overflow-wrap:anywhere}
+      #pending p {color:#626967;line-height:1.6}
+      @media(max-width:1180px){#workspace .grid {grid-template-columns:minmax(0,1fr)}}
+      @media(max-width:850px){
+        #workspace {display:block}
+        #rail {position:fixed;top:68px;left:0;z-index:10;width:min(320px,94vw);height:calc(100dvh - 68px);box-shadow:8px 12px 28px #172c2520}
+        header {position:sticky;top:0;z-index:11}
+        #pending {padding:24px}
+      }
     </style>
   </head>
   <body>
     <header>
+      <button id="toggleRail" class="tiny" aria-controls="rail" aria-label="Toggle project sidebar" title="Projects and requests">☰</button>
       <div class="row brand">
         <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
           <path
@@ -506,10 +531,17 @@
         ><i class="dot green"></i><span id="mode">Local workspace</span></small
       >
       <div class="spacer"></div>
-      <select id="history" aria-label="Run history"></select
-      ><button class="dark" id="new">＋ New run</button>
+      <button class="dark" id="new">＋ New run</button>
     </header>
-    <main>
+    <div id="workspace">
+      <nav id="rail" aria-label="Projects and requests">
+        <div class="row spread" id="railTop"><strong>Projects</strong><small id="activeRequests"></small></div>
+        <input type="search" id="findRequest" aria-label="Search requests" placeholder="Find project or request…">
+        <label class="row"><input type="checkbox" id="openOnly"> Hide completed</label>
+        <div id="requests"></div>
+      </nav>
+      <section id="pending" hidden></section>
+      <main hidden>
       <div id="alerts"></div>
       <div class="row spread">
         <div class="row" id="meta"></div>
@@ -570,6 +602,7 @@
         <div id="events"></div>
       </div>
     </main>
+    </div>
     <dialog id="draft">
       <div class="row spread">
         <h2>Start with a goal</h2>
@@ -681,6 +714,7 @@
         ><button id="start" class="dark">Approve & start</button>
       </div>
     </dialog>
+    <script src="/sidebar.js"></script>
     <script src="/communication.js"></script>
     <script>
       const $ = (id) => document.getElementById(id),
@@ -996,20 +1030,6 @@
                 t.state === "failed",
             ) || T.at(-1)
           ).id;
-        $("history").innerHTML = data.runs
-          .map(
-            (r, i) =>
-              '<option value="' +
-              r.id +
-              '" ' +
-              (r.id === id ? "selected" : "") +
-              ">#" +
-              (data.runs.length - i) +
-              " · " +
-              (r.state==="paused"?"Paused · ":"") + esc(r.goal.slice(0, 52)) +
-              "</option>",
-          )
-          .join("");
         $("meta").innerHTML =
           '<span class="tag ' +
           a.state +
@@ -1093,15 +1113,55 @@
           focusId = "";
       }
 
+      const narrow = matchMedia("(max-width:850px)");
+      function foldRail(fold) {
+        $("workspace").classList.toggle("folded", fold);
+        $("toggleRail").setAttribute("aria-expanded", String(!fold));
+        if (data && $("pending").hidden) draw();
+      }
+      foldRail(narrow.matches);
+      narrow.onchange = () => foldRail(narrow.matches);
+      $("toggleRail").onclick = () => foldRail(!$("workspace").classList.contains("folded"));
+      function selectRequest(r, task = "") {
+        $("response")?.flushDraft?.();
+        id = r.id;
+        focusId = task;
+        last = detailKey = "";
+        history.replaceState(null, "", "#run/" + id);
+        if (narrow.matches) foldRail(true);
+        document.querySelector("main").hidden = true;
+        $("pending").hidden = true;
+        refresh();
+      }
+      const updateRail = requestPanel(selectRequest);
+      let again = false;
       async function refresh() {
-        if (busy) return;
+        if (busy) { again = true; return; }
         busy = true;
         try {
-          let old = id,
-            v = await api("state", { r: id });
-          if (old !== id || !v.run) return;
+          const old = id, v = await api("state", { r: id, sidebar:true });
+          if (old !== id) return;
+          const current = v.requests.find(r=>r.id===id) || v.requests[0];
+          if (!current || !current.steps.length) {
+            id = current?.id || "";
+            updateRail(v.requests, id);
+            data = null;
+            document.querySelector("main").hidden = true;
+            $("pending").hidden = false;
+            $("pending").innerHTML = current
+              ? '<small>' + esc(current.repo) + '</small><h1>' + esc(current.goal) + '</h1><p>' +
+                requestStatus(current) + ' · ' + esc(current.planner) + '</p><p>' +
+                (current.state === "planning" ? "The task graph will appear here when planning finishes." :
+                  "No tasks started. Check the submitting terminal for details.") + '</p>'
+              : '<h1>No requests yet</h1><p>Start a new run or submit a request from T3. It will appear here automatically.</p>';
+            return;
+          }
+          if (!v.run || v.run.id !== current.id) { id = current.id; again = true; return; }
           data = v;
           id = v.run.id;
+          $("pending").hidden = true;
+          document.querySelector("main").hidden = false;
+          updateRail(v.requests, id);
           let key = id + v.events[0].seq + "-" + v.runs.length+"-"+v.checkpoint.copied;
           if (last !== key) {
             last = key;
@@ -1111,6 +1171,7 @@
           $("alerts").textContent = e.message;
         } finally {
           busy = false;
+          if (again) { again = false; refresh(); }
         }
       }
       async function awaitCheckpoint(button){
@@ -1136,8 +1197,7 @@
         let b = e.target.closest("button");
         if (!b) return;
         if (b.dataset.run) {
-          $("history").value = b.dataset.run;
-          $("history").onchange();
+          selectRequest({id:b.dataset.run});
           return;
         }
         if (b.dataset.node) {
@@ -1210,11 +1270,6 @@
         }
         act(a);
       });
-      $("history").onchange = () => {
-        id = $("history").value;
-        focusId = last = detailKey = "";
-        refresh();
-      };
       $("source").onclick = () => {
         if (!data) return;
         focusId = "@";
@@ -1605,10 +1660,8 @@
                 project: $("project").value,
                 review, controls, target, approve_t3:!!target, approve_workspace:controls.workspace, confirmed: true, approve_execution: !!review?.execute,
               });
-          id = r;
-          last = focusId = detailKey = "";
           $("draft").close();
-          refresh();
+          selectRequest({id:r});
         } catch (e) {
           $("warn").textContent = e.message;
         } finally {
@@ -1632,12 +1685,9 @@
           (cfg.live ? '<option value="mix">Mix providers</option>' : "") +
           opts("auto").replace(/Auto · [^<]+/,"Auto");
         $("all").selectedIndex=0;
-        const history=(await api("state")).runs;
-        const paused=history.find(r=>r.state==="paused");
-        if (!history.length) {
-          $("title").textContent = "What do you want to accomplish?";
-          openDraft();
-        } else if (location.hash === "#resume" && paused) id=paused.id;
+        const link = location.hash.match(/^#run\/([a-f0-9]{12})$/);
+        if (link) id = link[1];
+        else if (location.hash === "#resume") id = (await api("state")).runs.find(r=>r.state==="paused")?.id || "";
         else if (location.hash === "#new") openDraft();
         await refresh();
         setInterval(refresh, 1300);

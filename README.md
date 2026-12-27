@@ -69,6 +69,30 @@ Swarm suggests an editable folder name from your goal. Select a completed file b
 
 You can also download a ZIP, export the run as JSON or fork its original graph into a new draft. Plain-text replies download as `response.md`. Exports include the source packet, so review them before sharing.
 
+## Watch requests in flight
+
+Open the dashboard at its root to see the Projects sidebar. Requests appear during planning and expand into clickable tasks once the planner returns the graph. Select a task to inspect its inputs, worker and output. The dashboard refreshes every 1.3 seconds without switching away from your selected run. Search by project, goal, role, status or run ID. Hide completed requests to focus on open work.
+
+A queued callback shows **Waiting for T3** until the thread is available. **T3 working** covers dispatch through receipt of the report. Internal T3 tool calls stay in T3. The CLI returns a direct dashboard link to the run. On narrow screens, use the menu button to open the sidebar.
+
+## Script an existing project from T3
+
+Run `swarm` from a T3 terminal with the live server running. Use the executable in this checkout directly or symlink it into your PATH. The CLI picks up `T3CODE_THREAD_ID` in T3. Elsewhere, pass `--thread` with a local thread ID or link. Select a Git root under `~/Projects` in the thread's project.
+
+```sh
+swarm submit 'Research and backtest TQQQ trend strategies offline' \
+  --repo ~/Projects/personal/perpetual-wealth \
+  --criteria 'Compare against buy-and-hold and SMA161 after costs. Use walk-forward tests and an untouched holdout. Report drawdowns and negative results. No orders or automation changes.' \
+  --rounds 1
+```
+
+This previews an approximate local graph without calling models or writing to the target. Add `--execute` to authorize planning, research, T3 edits and review. The CLI returns a run ID after planning. **End the submitting turn** so the thread can accept the callback. Waiting synchronously in the same thread prevents delivery. Use a separate idle thread if you need to keep working in the caller.
+
+- Codex plans and researches by default. Claude reviews. Override with `--planner`, `--worker` and `--reviewer`. Use `--planner local` to skip the planning call. Only the goal goes to the planner. Use `--source FILE` for an explicit UTF-8 packet shared with workers. Repository contents are never automatically attached.
+- The server adds design review, acknowledgment, T3 delivery and report review to the proposed research graph. Repairs are bounded by `--rounds` (0–3, default 1). The default attempt limit is 20, excluding the planning call. Provider usage and T3 work may incur charges.
+- Swarm checks project membership and the reported worktree before dispatch. The checkout path is an instruction to T3. T3 permissions govern filesystem access. Research workers receive reports, including T3's test evidence. Avoid secrets. Review evaluates reported evidence, without independently rerunning code.
+- Use `swarm status RUN_ID`, `swarm status RUN_ID --full`, `swarm pause RUN_ID` and `swarm resume RUN_ID`. Pausing stops new dispatches. Check the dashboard before retrying an uncertain delivery.
+
 ## Commission engineering in T3 Code
 
 Run Swarm on the machine that hosts the checkout and T3 server. The bridge uses the local `t3` CLI. Each Swarm installation keeps its own research history.
@@ -76,7 +100,7 @@ Run Swarm on the machine that hosts the checkout and T3 server. The bridge uses 
 1. In T3, open a dedicated thread in the intended project. Confirm its working directory and permissions. Copy the thread link. Use a CLI with `t3 thread show --json` and `t3 thread send --wait --json --output-schema` support.
 2. Start Swarm with `./run --live --open` and choose **Research & commission engineering**. Paste the thread link or ID. Describe the repo, goal and constraints explicitly. Swarm researchers only see the supplied materials.
 3. Set acceptance criteria and a repair limit. Keep acknowledgments on, leave expected files empty and choose report checks or human testing. Approve the destination and model usage. Select a manual Engineering brief worker if you want to write or inspect the brief before sending it.
-4. Swarm sends the goal, criteria and reviewed brief to T3. Revisions include prior evidence and review findings. T3 edits the thread’s checkout. Swarm saves an engineering report and reviews its claims. Use human testing for independent verification. A blocked report ends the review as unresolved.
+4. Swarm sends the goal, criteria and reviewed brief to T3. Revisions include prior evidence and review findings. T3 edits the thread’s checkout. Swarm saves an engineering report and reviews its claims. Use human testing for independent verification. A partial report requests another evidence-based round. Swarm reviews T3’s proposed experiment, investigates and sends the findings back with the prior report. A blocked report stops automatic delivery. When a feasible alternative is authorized, use `swarm continue RUN_ID --note "Specific follow-up within scope" --execute` to reopen it. This preserves the original attempt limit and remaining rounds. Fully tested negative results can pass review.
 5. For Android monitoring, pair the [T3 mobile app](https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md#mobile-app) with that machine’s server. The engineering thread appears in T3. Research, budgets and reviews stay in the local Swarm dashboard.
 
 Use trusted inputs. The prompt restricts work to local changes and testing. T3 permissions determine what the agent can actually do. Avoid interacting with the destination during dispatch because checking thread state and sending are separate CLI operations. Swarm serializes T3 deliveries and rechecks busy threads every 30 seconds. Pausing stops future dispatches. Work already sent may continue in T3.

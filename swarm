@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Script the local Swarm dashboard from T3 or a terminal."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import subprocess
+import urllib.error
+import urllib.request
+
+import engineering
+import plans
+import providers
+import review
+
+URL = "http://127.0.0.1:" + str(int(os.getenv("PORT", "8765"))) + "/"
+
+
+def api(op, **data):
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with client.open(URL, timeout=5) as page:
+        token = re.search(rb'"X-Swarm": "([a-f0-9]+)"', page.read())[1].decode()
+    req = urllib.request.Request(
+        URL + "api", json.dumps(dict(op=op, **data)).encode(),
+        {"X-Swarm": token, "Content-Type": "application/json"},
+    )
+    try:
+        with client.open(req, timeout=750) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise ValueError(json.load(exc)["error"]) from exc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="op", required=True)
+    for op in ("status", "pause", "resume"):
+        p = commands.add_parser(op)
+        p.add_argument("run")
+        if op == "status":
+            p.add_argument("--full", action="store_true")
+    follow = commands.add_parser("continue", help="Use an unused round after a blocked T3 report")
+    follow.add_argument("run")
+    follow.add_argument("--note", required=True)
+    follow.add_argument("--execute", action="store_true", required=True)
+    p = commands.add_parser("submit", help="Preview locally unless --execute is set")
+    p.add_argument("goal")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--thread", default=os.getenv("T3CODE_THREAD_ID"))
+    p.add_argument("--criteria", required=True)
+    p.add_argument("--source", type=Path, help="UTF-8 packet shared with research workers")
+    p.add_argument("--rounds", type=int, choices=range(4), default=1)
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--planner", choices=["local", *providers.BIN], default="codex")
+    p.add_argument("--worker", default="codex")
+    p.add_argument("--reviewer", default="claude")
+    p.add_argument("--execute", action="store_true", help="Authorize model calls and T3 edits")
+    a = parser.parse_args()
+    if a.op == "continue":
+        return api("continue_research", r=a.run, note=a.note, confirmed=a.execute)
+    if a.op != "submit":
+        if a.op != "status":
+            return api(a.op, r=a.run)
+        state = api("state", r=a.run)
+        if a.full:
+            return state
+        return dict(run=state["run"]["state"], review=(state["review"] or {}).get("status"),
+                    tasks={t["k"]: t["state"] for t in state["tasks"]},
+                    latest=state["events"][:3])
+    if not a.thread:
+        parser.error("Provide --thread outside T3")
+    repo = engineering.checkout("t3", a.thread, a.repo)
+    src = a.source.read_text(encoding="utf-8") if a.source else ""
+    if not (a.goal.strip() and len(a.goal) <= 500 and len(src) <= 40000
+            and a.criteria.strip() and len(a.criteria) <= 2000 and 1 <= a.limit <= 100):
+        parser.error("Check goal (500), criteria (2000), packet (40000) and limit (1–100)")
+    for worker in (a.worker, a.reviewer):
+        if not providers.valid(worker) or worker == "manual":
+            parser.error("Choose a supported automatic worker")
+    objective = "Research only. " + a.goal
+    if a.execute and a.planner != "local":
+        proposal = None
+    else:
+        proposal = plans.local_plan(objective)
+        if len(proposal) > 14 - 4 * a.rounds:
+            proposal = plans.local_plan("Analyze the objective")
+    if proposal is not None:
+        graph = plans.commission(proposal, a.worker, a.reviewer)
+        review.policy(graph + [dict(id="deliver", after=["ack"], worker="t3")],
+                      dict(criteria=a.criteria, worker=a.reviewer, rounds=a.rounds, files={}, handoff=True))
+    if not a.execute:
+        return dict(preview="Local approximation, no calls or edits", repo=repo,
+                    graph=graph, callback="T3 after ack", repairs=a.rounds, limit=a.limit)
+    run = api("commission", goal=a.goal, repo=repo, target=a.thread, criteria=a.criteria,
+              src=src, planner=a.planner, proposal=proposal, worker=a.worker, reviewer=a.reviewer,
+              rounds=a.rounds, limit=a.limit, confirmed=True, approve_t3=True)
+    return dict(run=run, dashboard=URL + "#run/" + run, status=f"swarm status {run}",
+                callback="Returns to T3 when idle. End the submitting turn.")
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), indent=2))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(f"swarm: {exc}")

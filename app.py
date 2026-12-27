@@ -66,6 +66,11 @@ def init():
         c.execute(
             "create table if not exists dispatch_queue(r text, k text, due real, primary key(r,k))"
         )
+        c.execute(
+            "create table if not exists planning(id text primary key, goal text, "
+            "repo text, planner text, created real, state text)"
+        )
+        c.execute("update planning set state='interrupted' where state='planning'")
         controls.init(c)
         checkpoints.init(c)
         active = [r for (r,) in c.execute("select id from runs where state='active'")]
@@ -140,6 +145,8 @@ def create(
     project=None,
     settings=None,
     target=None,
+    repo=None,
+    request_id=None,
 ):
     if mode == "demo":
         goal, src, nodes = GOALS["Diligence"], SAMPLE, template("Diligence")
@@ -173,8 +180,11 @@ def create(
             or policy["execute"]
             or policy["files"]
             or not policy["handoff"]
-            or {n["id"]: n["after"] for n in nodes}
-            != {n["id"]: n["after"] for n in template(plans.COMMISSION)}
+            or (
+                repo is None
+                and {n["id"]: n["after"] for n in nodes}
+                != {n["id"]: n["after"] for n in template(plans.COMMISSION)}
+            )
         ):
             raise ValueError(
                 "Use the live commissioning graph with review, acknowledgment and no Python or expected files"
@@ -188,10 +198,14 @@ def create(
                 after=["ack"],
             )
         ]
+        if repo:
+            policy["repo"] = repo
         policy.update(target=target, candidate="deliver", original="deliver")
         review.policy(nodes, evaluation)  # Include the dispatch in the graph budget.
-    r = secrets.token_hex(6)
+    r = request_id or secrets.token_hex(6)
     with db() as c:
+        if request_id:
+            c.execute("delete from planning where id=?", (r,))
         c.execute(
             "insert into runs values(?,?,?,?,?,?)",
             (r, goal, src, mode, "active", time.time()),
@@ -277,6 +291,8 @@ def prompt(c, r, k):
             "\nAcceptance criteria and file expectations (null means required): "
             + json.dumps({key: policy[key] for key in ("criteria", "files")})
         )
+        if policy.get("follow_up"):
+            context += "\nUser follow-up: " + policy["follow_up"]
         if policy.get("execute"):
             seconds = controls.get(c, r)["seconds"]
             context += f"\nInclude experiment.py in every candidate. It must run offline with Python standard library only, read local fixtures, write no files, print measured results and baseline, and exit nonzero on failed checks. Wall limit {seconds} seconds, CPU limit {max(5, seconds // 2)} seconds. Output under 32 KiB."
@@ -405,6 +421,10 @@ def finish(c, r, k, text, fail=False):
                 event(c, r, k, "snapshot skipped", "Report exceeds bundle limit")
         except (OSError, ValueError) as exc:
             event(c, r, k, "snapshot skipped", str(exc)[:250])
+    deliver_dependents(c, r, k)
+
+
+def deliver_dependents(c, r, k):
     for row in c.execute(
         "select k,spec from tasks where r=? and state='waiting'", (r,)
     ).fetchall():
@@ -463,7 +483,9 @@ def dispatch(r, k, payload):
     target, message = payload
     binary = executable("t3")
     try:
-        key = engineering.inspect(binary, target)
+        with db() as c:
+            row = c.execute("select config from reviews where r=?", (r,)).fetchone()
+        key = engineering.inspect(binary, target, json.loads(row[0]).get("repo"))
     except engineering.Busy:
         with db() as c:
             if not c.execute(
@@ -557,7 +579,31 @@ def audit_result(c, r, seq, report, status):
     event(c, r, "", "audit " + status, str(seq))
 
 
-def state(r):
+def request_list(c):
+    """Return task metadata only. Never copy unselected reports into the sidebar."""
+    rows = {row["id"]: dict(row, steps=[]) for row in c.execute("""
+        select r.id,r.goal,r.created,r.state,r.mode,p.name as project,
+               json_extract(v.config,'$.repo') as repo,
+               json_extract(v.config,'$.status') as verdict,
+               json_extract(v.config,'$.target') is not null as commissioned
+        from runs r left join projects p on p.r=r.id left join reviews v on v.r=r.id
+    """)}
+    for row in c.execute("""
+        select t.r,t.k,json_extract(t.spec,'$.role') as role,
+               json_extract(t.spec,'$.worker') as worker,
+               case when q.r is not null and t.state='ready' then 'queued'
+                    else t.state end as state
+        from tasks t left join dispatch_queue q on q.r=t.r and q.k=t.k
+        order by t.rowid
+    """):
+        step = dict(row)
+        rows[step.pop("r")]["steps"].append(step)
+    for row in c.execute("select * from planning"):
+        rows[row["id"]] = dict(row, steps=[], commissioned=True)
+    return sorted(rows.values(), key=lambda row: row["created"], reverse=True)
+
+
+def state(r, sidebar=False):
     with db() as c:
         runs = [
             dict(x)
@@ -565,8 +611,9 @@ def state(r):
                 "select id,goal,state,mode from runs order by created desc"
             )
         ]
-        if not runs:
-            return dict(runs=[])
+        extra = {"requests": request_list(c)} if sidebar else {}
+        if not runs or (sidebar and r and not any(row["id"] == r for row in runs)):
+            return dict(runs=runs, **extra)
         r = r or runs[0]["id"]
         a = dict(c.execute("select * from runs where id=?", (r,)).fetchone())
         project = c.execute("select name from projects where r=?", (r,)).fetchone()
@@ -593,6 +640,7 @@ def state(r):
         row = c.execute("select config from reviews where r=?", (r,)).fetchone()
         policy = json.loads(row[0]) if row else None
         return dict(
+            **extra,
             checkpoint=checkpoints.status(c, r, ROOT),
             controls=controls.get(c, r),
             audits=[
@@ -640,7 +688,7 @@ def api(d):
             event(c, r, "", "checkpoint requested")
         return checkpoints.backup(ROOT)
     if op == "state":
-        return state(r)
+        return state(r, sidebar=d.get("sidebar") is True)
     if op in ("download", "save_project"):
         with db() as c:
             t = c.execute(
@@ -694,6 +742,30 @@ def api(d):
             settings=settings,
             target=d.get("target"),
         )
+    if op == "commission":
+        if not LIVE or d.get("confirmed") is not True or d.get("approve_t3") is not True:
+            raise ValueError("Approve live research and T3 delivery")
+        repo = engineering.checkout(executable("t3"), d["target"], d["repo"])
+        request_id = secrets.token_hex(6)
+        with db() as c:
+            c.execute("insert into planning values(?,?,?,?,?, 'planning')",
+                      (request_id, d["goal"], repo, d.get("planner", "local"), time.time()))
+        try:
+            proposal = d.get("proposal")
+            if proposal is None:
+                proposal = api(dict(op="plan", planner=d["planner"], goal=d["goal"],
+                                    research_rounds=d["rounds"]))
+            nodes = plans.commission(proposal, d["worker"], d["reviewer"])
+            return create(
+                d["goal"], d.get("src", ""), nodes, target=d["target"], repo=repo,
+                settings={"limit": d["limit"]}, request_id=request_id,
+                evaluation=dict(worker=d["reviewer"], criteria=d["criteria"],
+                                rounds=d["rounds"], files={}, handoff=True),
+            )
+        except Exception:
+            with db() as c:
+                c.execute("update planning set state='failed' where id=?", (request_id,))
+            raise
     if op == "plan":
         if not isinstance(d["goal"], str) or not 1 <= len(d["goal"]) <= 500:
             raise ValueError("Enter a goal")
@@ -705,10 +777,38 @@ def api(d):
             return plans.local_plan(goal)
         if planner not in providers.BIN or not LIVE:
             raise ValueError("Select an available planning CLI or use local planning")
-        v = invoke(planner, plans.planning_prompt(goal))
+        prompt_text = plans.planning_prompt(goal)
+        if "research_rounds" in d:
+            rounds = d["research_rounds"]
+            if type(rounds) is not int or not 0 <= rounds <= 3:
+                raise ValueError("Invalid repair count")
+            prompt_text += (
+                f"\nFor this commission return at most {min(12, 14 - 4 * rounds)} tasks. "
+                "Research and design only. End with a research synthesis for a separate "
+                "design review and T3 implementation. Do not implement."
+            )
+        v = invoke(planner, prompt_text)
         return plans.draft(json.loads(v[v.index("[") : v.rindex("]") + 1]))
     with db() as c:
         a = c.execute("select * from runs where id=?", (r,)).fetchone()
+        if op == "continue_research":
+            note = d.get("note")
+            if (not LIVE or d.get("confirmed") is not True or not isinstance(note, str)
+                    or not 1 <= len(note.strip()) <= 2000 or not a or a["state"] != "complete"):
+                raise ValueError("Confirm a focused follow-up on a completed run")
+            row = c.execute("select config from reviews where r=?", (r,)).fetchone()
+            p = json.loads(row[0]) if row else {}
+            if (not p.get("target") or p.get("status") != "unresolved"
+                    or "Engineering blocked" not in p["checks"] or p["iteration"] >= p["rounds"]):
+                raise ValueError("No remaining blocked engineering round")
+            key = f"swarm_ack_{p['iteration']}"
+            p["follow_up"] = note.strip()
+            c.execute("update reviews set config=? where r=?", (json.dumps(p), r))
+            c.execute("update runs set state='active' where id=?", (r,))
+            event(c, r, key, "follow-up approved", note.strip())
+            review.advance(c, r, key, "", event, continuation=True)
+            deliver_dependents(c, r, key)
+            return r
         if op == "stop_experiment":
             return experiment.stop((r, k))
         if op == "cancel_audits":
@@ -835,10 +935,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if (
             self.headers.get("Host") == f"127.0.0.1:{PORT}"
-            and self.path == "/communication.js"
+            and self.path in ("/communication.js", "/sidebar.js")
         ):
             return self.reply(
-                (BASE / "communication.js").read_bytes(), "text/javascript"
+                (BASE / self.path[1:]).read_bytes(), "text/javascript"
             )
         if self.headers.get("Host") != f"127.0.0.1:{PORT}" or self.path != "/":
             return self.send_error(404)
