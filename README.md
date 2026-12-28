@@ -1,6 +1,59 @@
 # Swarm
 
-Swarm is a local web app for coordinating Claude Code, Codex, Antigravity and OpenCode on one Mac. Give it a goal, choose who does the work, and watch the agents explore different approaches, challenge each other’s findings, and assemble a project you can inspect.
+**Give a research team a goal. Follow the evidence from the first hypothesis to the final decision.**
+
+Swarm coordinates Claude Code, Codex, Antigravity and OpenCode on one Mac. For engineering work, it can hand reviewed experiments to an existing T3 Code thread. You choose the checkout, constraints and budget. Swarm keeps the research record, including the ideas that failed.
+
+[Quick start](#try-it-in-a-minute) · [Research missions](#delegate-a-research-mission) · [T3 handoff](#commission-engineering-in-t3-code) · [Live graph](#agent-communication)
+
+## How a research mission works
+
+```mermaid
+flowchart TB
+    goal(["Objective · constraints · budget"]) --> director["Research director"]
+    memory[("Project memory")] -. prior findings .-> director
+    director --> a["Hypothesis A"]
+    director --> b["Hypothesis B"]
+    director --> c["Hypothesis C"]
+    a --> ca{"Challenge A"}
+    b --> cb{"Challenge B"}
+    c --> cc{"Challenge C"}
+    cb -->|revise| b
+    ca -->|approved| ta["T3 · trial A"]
+    cb -->|approved| tb["T3 · trial B"]
+    cc -->|approved| tc["T3 · trial C"]
+    ta & tb & tc --> join["Collect results and receipts"]
+    join --> verify["Recalculate a metric"]
+    join --> red["Look for counterexamples"]
+    verify & red --> review{"Review the evidence"}
+    review -->|record findings| memory
+    review -->|pivot| director
+    review -->|propose closure| close(["Second review · decision and limits"])
+    classDef lead fill:#172554,color:#eff6ff,stroke:#60a5fa,stroke-width:2px
+    classDef idea fill:#ede9fe,color:#4c1d95,stroke:#a78bfa
+    classDef check fill:#fef3c7,color:#78350f,stroke:#f59e0b
+    classDef work fill:#ccfbf1,color:#134e4a,stroke:#14b8a6,stroke-width:2px
+    class goal,director,close lead
+    class a,b,c,memory idea
+    class ca,cb,cc,review,red,verify check
+    class ta,tb,tc,join work
+```
+
+*Example with three experiment lanes and optional metric verification. A and C can start while B is being revised. The director waits for the wave to finish before choosing the next move.*
+
+### What happens at the handoff
+
+| Who | Responsibility | Evidence you can inspect |
+| --- | --- | --- |
+| You | Define the objective, baseline, allowed actions and stopping conditions | Mission brief and limits |
+| Swarm researchers | Propose different explanations independently | Predictions and competing hypotheses |
+| Director and challengers | Choose discriminating tests and agree on what would falsify each claim | Reviewed protocols, objections and revisions |
+| T3 Code | Run approved work in the specified checkout and return a receipt per trial | Commands, changed files, measurements and limitations |
+| Swarm reviewers | Check the evidence, challenge interpretation and recommend a next step | Recalculation, counterexamples and reasons to revisit or close |
+
+**For example**, suppose the goal is to improve a strategy without increasing its worst loss. A trial beats the baseline in every execution scenario. A simpler control does even better, and the two rules disagree on just six dates. The reviewer can keep the measured gain, mark the explanation inconclusive and send the director looking for a test that separates the two rules.
+
+In the dashboard, **Waiting for T3** means the handoff is queued. **T3 working** means the request has been dispatched and Swarm is waiting for the receipt. When the receipt arrives, review returns to Swarm. The [communication graph](#agent-communication) groups agents by role and makes frequent handoffs thicker. Select an edge to read the latest exchange.
 
 ![Swarm dashboard showing parallel research tasks, a red team review and the final memo in the inspector](docs/graph.png)
 
@@ -80,6 +133,16 @@ swarm mission "Identify a better alternative and challenge the current baseline"
   --criteria "Offline only. Use matched data, specify a falsifier, and quantify uncertainty. No orders." \
   --reproduce
 ```
+
+### Budget controls in development
+
+> **Local preview.** The two options below require the pending budget implementation. The example above works with the published CLI.
+
+Use `--spend-usd 500` or the estimated USD field for a mission-wide planning budget in place of attempt, wave and delivery counts. Deadline, review and evidence stops remain. The scheduler reserves $5 per model call, replacing it with reported dollars or an internal estimate of $10 per million input tokens and $50 per million output tokens. Missing receipts retain $5. Each T3 trial or independent T3 check consumes a $20 allowance, including each lane in a batch. Converting an existing mission includes earlier dispatches in the estimate. These allowances are planning figures. They cannot guarantee a provider billing limit. Actual spend may differ. The scheduler pauses before a reservation that would exceed the estimate.
+
+Count-based mission budgets are fixed unless you opt in. For example, `--limit 60 --ceiling 90` adds five attempts on demand up to 90 total, including retries. This is a call count, not a spending cap. The **Set ceiling** button changes the authorized total for an open mission. Set it to the current limit to disable refills. Resume paused missions explicitly. Refills leave trial, wave and time limits unchanged.
+
+### Launch and monitor a mission
 
 The CLI previews locally. Add `--execute` to authorize the mission. Provide `--thread` if not in T3. End the submitting turn to free the destination. Models and engineering work may incur charges. Select only trusted projects and agents.
 
