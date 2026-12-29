@@ -18,7 +18,7 @@ function missionHandoff(tasks, activity) {
   const next=swarm.length?swarm:pending;
   if(!next.length)return ["Checking status",receipt+"No active or queued task is visible."];
   const phase=next[0].id.split("_")[0];
-  const action=({idea:"The director will compare proposals.",director:"The director is deciding what to test, revise or close.",challenge:"Approved designs go straight to the T3 queue.",design:"Independent design review comes next.",judge:"The director will use the verdict to plan the next step.",closure:"An independent reviewer is checking whether to close the mission."})[phase]||"Swarm will collect the checks for review.";
+  const action=({survey:"Independent maps will be combined into research seeds.",idea:"The director will compare proposals.",director:"The director is deciding what to test, revise or close.",challenge:"Approved designs go straight to the T3 queue.",design:"Independent design review comes next.",judge:"The director will use the verdict to plan the next step.",closure:"An independent reviewer is checking whether to close the mission."})[phase]||"Swarm will collect the checks for review.";
   const retry=steps.some(t=>t.state==="queued");
   return ["Swarm has the next step",receipt+(retry?"Automatic retry scheduled. ":"")+(roles||"Queued · "+next[0].role)+". "+action+" No action needed."];
 }
@@ -30,6 +30,7 @@ function missionConsole(p, tasks, activity, esc) {
   const head = (label,number) => '<div><small>'+esc(label)+'</small><br><strong>'+esc(number)+'</strong></div>';
   const idea = ([key,x]) => '<div class="missionItem"><div class="row spread">'+link(key,x.mechanism)+
     '<small>'+esc(x.state)+'</small></div>'+paragraph("Prediction",x.prediction)+
+    (p.pairings?.[key]?paragraph("Seed",p.pairings[key].map(id=>p.survey_roles[Number(id.split("_")[1])]).join(" × ")):"")+
     paragraph("Control",x.control)+paragraph("Stop",x.stop)+paragraph("Value",x.value)+paragraph("Prior work",x.prior||x.duplicate)+
     paragraph("Evidence",x.finding)+paragraph("Next",x.next)+'</div>';
   const entry = d => '<div class="missionItem">'+link(d.task,d.action+" · "+(d.idea||"mission"))+
@@ -67,6 +68,9 @@ function missionConsole(p, tasks, activity, esc) {
     paragraph("Conclusion",["success","exhausted","invalid"].includes(p.status)?last?.protocol:"")+
     (p.audit_target ? paragraph("T3 audit",p.audit_match==null?"Pending":p.audit_match?"Matched":"Unconfirmed"):"")+
     paragraph("Sandbox check",p.replay===true?"Metric matched":p.replay===false?"Mismatch or failed reproduction":p.reproduce?"No completed comparison yet":"Not authorized")+
+    (p.landscape?'<details><summary>Research landscape · '+Object.keys(p.landscape).length+' / '+p.breadth+'</summary>'+
+      Object.entries(p.landscape).map(([id,x])=>'<div class="missionItem">'+link(id,p.survey_roles[Number(id.split("_")[1])])+
+        paragraph("Frontier",x.frontier)+paragraph("Distant analogy",x.analogy)+paragraph("Blind spot",x.blindspot)+'</div>').join("")+'</details>':"")+
     '<details><summary>Hypotheses · '+Object.keys(p.portfolio).length+'</summary>'+
     Object.entries(p.portfolio).map(idea).join("")+'</details>'+
     '<details><summary>Decision journal · '+p.journal.length+'</summary>'+[...p.journal].reverse().map(entry).join("")+'</details>'+
@@ -84,9 +88,10 @@ function missionForm() {
     const request={confirmed:true,approve_t3:true};
     for(const k of ["goal","repo","target","audit_target","criteria","src"]) request[k]=fields.get(k).trim();
     for(const k of ["hours","waves","deliveries","breadth","lanes","limit"]) request[k]=Number(fields.get(k));
-    for(const k of ["memory","reproduce","gemini","balanced"]) request[k]=fields.has(k);
+    for(const k of ["memory","reproduce","gemini","balanced","contrast","landscape"]) request[k]=fields.has(k);
     if(fields.get("ceiling")) request.ceiling=Number(fields.get("ceiling"));
     if(fields.get("spend")) request.spend_cents=100*Number(fields.get("spend"));
+    request.angles=fields.get("angles").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     request.inspect=fields.get("inspect").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     request.approve_execution=request.reproduce;
     if (!confirm((request.spend_cents?"Use an estimated $"+request.spend_cents/100+" budget instead of attempt, wave and trial limits. Actual charges may exceed estimates in ":"Allow up to "+(request.ceiling||request.limit)+" attempts including up to "+request.deliveries+" T3 deliveries in ")+request.repo+"?\n"+

@@ -31,6 +31,56 @@ class MissionTests(unittest.TestCase):
         self.r = app.api(dict(args, **opts))
         return self.r
 
+    def test_landscape(self):
+        with self.assertRaises(ValueError):
+            self.start(landscape=True, limit=6)
+        self.start(landscape=True)
+        for i in range(3):
+            key, prompt = self.claim("survey_")
+            self.assertNotIn("private-map", prompt)
+            self.assertEqual(self.get()["waves"], 0)
+            self.finish(key, dict(frontier="private-map-"+key, analogy="analogy-"+key,
+                                  blindspot="unknown timing"))
+        p = self.get()
+        self.assertEqual(p["waves"], 1)
+        pairs = list(p["pairings"].values())
+        self.assertEqual(len(set(a for a,b in pairs)), 3)
+        self.assertEqual(len(set(b for a,b in pairs)), 3)
+        for i in range(3):
+            key, prompt = self.claim("idea_")
+            a, b = p["pairings"][key]
+            self.assertNotEqual(a, b)
+            self.assertIn("private-map-"+a, prompt)
+            self.assertIn("analogy-"+b, prompt)
+            self.assertNotIn("private-map-"+b, prompt)
+            self.finish(key, dict(mechanism=key, prediction="signal", control="matched",
+                                  stop="no effect", value="low cost"))
+        _, prompt = self.claim("director_")
+        for key in p["landscape"]:
+            self.assertIn("private-map-"+key, prompt)
+
+    def test_contrast_deck(self):
+        pool = ["Customers", "Filings", "Grants", "Suppliers", "Patents"]
+        self.start(angles=pool)
+        p = self.get()
+        assigned = [t["role"] for t in app.state(self.r)["tasks"]]
+        self.assertEqual(len(set(assigned)), 3)
+        self.assertEqual(set(assigned + p["angle_deck"]), set(pool))
+        second = missions.draw_angles(json.loads(json.dumps(p)))
+        self.assertEqual(len(set(second)), 3)
+        self.assertEqual(set(assigned + second), set(pool))
+        key, prompt = self.claim("idea_")
+        self.assertIn("assigned perspective: " + assigned[0], prompt)
+
+    def test_contrast_defaults(self):
+        self.start(contrast=True, breadth=8)
+        self.assertEqual(len(self.get()["angle_deck"]), 2)
+        self.start(angles=[" Buyers ", "buyers"])
+        self.assertEqual(len(self.get()["angles"]), 3)
+        for bad in ([""], ["x"*241], "abc", [1], ["a"]*41):
+            with self.assertRaises(ValueError):
+                self.start(angles=bad)
+
     def get(self):
         return app.state(self.r)["review"]
 

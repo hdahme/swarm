@@ -4,6 +4,7 @@ import json
 import re
 
 FIELDS = {
+    "survey": "frontier analogy blindspot",
     "design":"reason protocol",
     "idea": "mechanism prediction control stop value",
     "director": "action idea reason reflection protocol reopen",
