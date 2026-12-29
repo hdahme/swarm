@@ -64,7 +64,7 @@ TEMPLATES = {
         (
             "adjacent",
             "Adjacent scout",
-            "Independently look for overlooked companies fitting the thesis through adjacent markets. Cite IDs.",
+            "Find overlooked companies through changes in behavior or reactions by other parties. Consider a familiar source used unconventionally. Cite supplied IDs. A snapshot cannot prove a change.",
             ["scope"],
         ),
         (
@@ -82,7 +82,7 @@ TEMPLATES = {
         (
             "review",
             "Contrarian",
-            "Which leads only appear attractive due to missing or stale evidence? Audit the shortlist.",
+            "Which leads only appear attractive due to missing or stale evidence? Identify one class both scouts could miss, the shared assumption, and a cheap check.",
             ["merge", "scope"],
         ),
         (
@@ -114,7 +114,7 @@ TEMPLATES = {
         (
             "null",
             "Alternative hypothesis",
-            "Find independent competing explanations and the cheapest test separating them.",
+            "Derive an independent rival outside the supplied examples within scope. Change the observer, timing or unit of analysis. Give the cheapest discriminating test.",
             ["scope"],
         ),
         (
@@ -126,7 +126,7 @@ TEMPLATES = {
         (
             "review",
             "Methods reviewer",
-            "Challenge this protocol with counterexamples, especially shortcuts and insufficient power.",
+            "Challenge shortcuts and insufficient power. Identify an assumption both explanations share, a case both miss and a cheap check. Separate missing data from negative results.",
             ["plan", "null"],
         ),
         (

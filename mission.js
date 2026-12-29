@@ -69,7 +69,7 @@ function missionConsole(p, tasks, activity, esc) {
     (p.audit_target ? paragraph("T3 audit",p.audit_match==null?"Pending":p.audit_match?"Matched":"Unconfirmed"):"")+
     paragraph("Sandbox check",p.replay===true?"Metric matched":p.replay===false?"Mismatch or failed reproduction":p.reproduce?"No completed comparison yet":"Not authorized")+
     (p.lenses && p.status!=="surveying"?'<details><summary>Assigned research perspectives</summary>'+
-      Object.entries(p.lenses).map(([id,x])=>'<div class="missionItem">'+link(id,x.name)+
+      Object.entries(p.lenses).map(([id,x])=>'<div class="missionItem">'+link(id,x.name+((p.independent||[]).includes(id)?" · Independent proposal":""))+
         paragraph("Question",x.question)+'</div>').join("")+'</details>':"")+
     (p.landscape?'<details><summary>Research landscape · '+Object.keys(p.landscape).length+' / '+p.breadth+'</summary>'+
       Object.entries(p.landscape).map(([id,x])=>'<div class="missionItem">'+link(id,p.survey_roles[Number(id.split("_")[1])])+

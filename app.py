@@ -888,6 +888,8 @@ def api(d):
             prompt_text += (
                 "\nFor open research, decompose into two independent root hypotheses with competing causal "
                 "explanations, predictions, controls and falsifiers. Neither sees the other proposal. "
+                "Have one root derive a mechanism from the objective beyond the supplied examples. "
+                "Vary the observer, time scale or unit of analysis. Identify what both proposals might miss. "
                 "Respect narrower objectives and explicit node limits. Use role names without provider names. "
                 "Avoid duplicate summaries. The design gate already performs synthesis. "
                 "Research and design only. Do not add a synthesis node or implement."

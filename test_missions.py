@@ -69,21 +69,45 @@ class MissionTests(unittest.TestCase):
         p = self.get()
         self.assertEqual(p["waves"], 1)
         pairs = list(p["pairings"].values())
-        self.assertEqual(len(set(a for a,b in pairs)), 3)
-        self.assertEqual(len(set(b for a,b in pairs)), 3)
+        self.assertEqual(len(set(a for a,b in pairs)), 2)
+        self.assertEqual(len(set(b for a,b in pairs)), 2)
         for i in range(3):
             key, prompt = self.claim("idea_")
-            a, b = p["pairings"][key]
-            self.assertNotEqual(a, b)
             self.assertIn(p["lenses"][key]["question"], prompt)
-            self.assertIn("private-map-"+a, prompt)
-            self.assertIn("analogy-"+b, prompt)
-            self.assertNotIn("private-map-"+b, prompt)
+            if key in p["independent"]:
+                self.assertNotIn("private-map-", prompt)
+                self.assertNotIn("research_seed", prompt)
+                self.assertIn("runner-up", prompt)
+            else:
+                a, b = p["pairings"][key]
+                self.assertNotEqual(a, b)
+                self.assertIn("private-map-"+a, prompt)
+                self.assertIn("analogy-"+b, prompt)
+                self.assertNotIn("private-map-"+b, prompt)
             self.finish(key, dict(mechanism=key, prediction="signal", control="matched",
                                   stop="no effect", value="low cost"))
         _, prompt = self.claim("director_")
         for key in p["landscape"]:
             self.assertIn("private-map-"+key, prompt)
+
+    def test_independent_reset_and_targeted_pivot(self):
+        self.start(breadth=2,src="No paid data. Example: journals.")
+        self.ideas(2)
+        key,prompt = self.claim("director_")
+        self.assertIn("independent_proposals",prompt)
+        self.finish(key,dict(action="explore",idea="",reason="overlap",reflection="shared bias",
+                             protocol="try the overlooked route",reopen=""))
+        for i in range(2):
+            key,prompt = self.claim("idea_1_")
+            self.assertIn("No paid data. Example: journals.",prompt)
+            if key.endswith("_a"):
+                self.assertIn("omission_to_investigate",prompt)
+                self.assertIn("try the overlooked route",prompt)
+            else:
+                self.assertNotIn("try the overlooked route",prompt)
+                self.assertNotIn("private-first-proposal",prompt)
+                self.assertNotIn("shared bias",prompt)
+            self.finish(key,dict(mechanism=key,prediction="event",control="matched",stop="fail",value="cheap"))
 
     def test_contrast_deck(self):
         pool = ["Customers", "Filings", "Grants", "Suppliers", "Patents"]

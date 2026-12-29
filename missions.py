@@ -45,6 +45,13 @@ def assign_lenses(p, wave):
         p.setdefault("lenses", {})[f"idea_{wave}_{'abcdefgh'[i]}"] = dict(name=name, question=question)
 
 
+INDEPENDENT = """Design from the objective without the team's earlier proposals. Treat source examples as
+optional unless the brief requires them. Preserve every constraint. Consider three different places where
+the effect could first be observed: the actor, another party reacting, and a byproduct in a familiar system.
+Consider both reported events and changes in ordinary behavior. Choose the most decision-useful surprise,
+even if its source is commonplace. Begin value with a runner-up and a cheap test that could reverse your
+choice. Do not assume an archive, paid data, historical snapshots or a precomputed metric exists. """
+
 IDEA = """Independently propose a falsifiable mechanism that addresses the objective.
 Check the portfolio for prior failures. Specify a different causal explanation, a prediction,
 matched control, discriminating observation, likely cost and stopping rule. Return only JSON
@@ -52,7 +59,14 @@ matched control, discriminating observation, likely cost and stopping rule. Retu
 DIRECT = """You own the objective. Reflect after this milestone. Compare the evidence with the mission,
 identify what changed, strongest dissent, remaining alternatives, value of the next experiment
 and opportunity cost. Distinguish rejecting one mechanism from exhausting a research program.
-Audit omissions in reflection. Compare proposed mechanisms against assigned lenses and name a promising
+Audit omissions in reflection. Group proposals by the evidence and assumptions they actually share.
+Check design_history. When revisions outnumber approvals, compare another rewrite with a cheap
+feasibility check or a new wave. Preserve mandatory reviews. Identify failure at generation (no proposal), selection (discarded without testing), access (no sample),
+or evidence (comparison completed). Compare the independent proposal and its runner-up against the leaders.
+Name a plausible route all proposals would miss if their common assumption were false. For explore, put
+the highest-value untested alternative and the assumption it breaks first in protocol. For test, explain
+why the selected test beats the best omitted route. Never credit a failed access check as a negative outcome.
+Compare proposed mechanisms against assigned lenses and name a promising
 missing class. Distinguish an unfamiliar source from a genuinely different prediction. Explain whether
 a cheap familiar source used unconventionally could win. For lead discovery rank by expected new verified
 leads per total cost, timeliness and independent coverage. Compare cold discovery with watching known cases.
@@ -266,6 +280,9 @@ def explore(c, r, p, after, event):
         "regime dependence",
         "path dependence",
     ]
+    # One independent proposal per wave. Save the assignment, including for retries.
+    independent = f"idea_{wave}_b"
+    p.setdefault("independent", []).append(independent)
     if p.get("landscape"):
         keys = sorted(p["landscape"])
         # Preserve each original frontier in wave zero while randomizing its analogy.
@@ -275,18 +292,22 @@ def explore(c, r, p, after, event):
         roles = []
         for i, key in enumerate(keys[:p["width"]]):
             other = keys[(i + offset) % len(keys)]
-            p["pairings"][f"idea_{wave}_{'abcdefgh'[i]}"] = [key, other]
-            roles.append("Cross · " + p["survey_roles"][int(key.split("_")[1])])
+            slot = f"idea_{wave}_{'abcdefgh'[i]}"
+            if slot != independent:
+                p["pairings"][slot] = [key, other]
+            roles.append(p["survey_roles"][int(key.split("_")[1])])
     elif p.get("angles"):
         roles = draw_angles(p)
     for i, angle in enumerate(roles[: p["width"]]):
         suffix = "abcdefgh"[i]
         worker = p["researchers"][i % len(p["researchers"])]
+        if i == 1 and p.get("angles"):
+            p["lenses"][independent]["perspective"] = angle
         add(
             c,
             r,
             f"idea_{wave}_{suffix}",
-            angle[:60] if p.get("angles") else angle.capitalize(),
+            (("Cross · " if p.get("landscape") and i != 1 else "") + angle)[:60] if p.get("angles") else angle.capitalize(),
             worker,
             after,
             IDEA + (" Use " + angle + "." if not p.get("angles") else
@@ -418,6 +439,21 @@ def structured(text, fields):
     return {k: value[k].strip() for k in fields}
 
 
+def design_history(c, r):
+    """Count actual review outcomes, including parallel lanes. Reviews are not experiments."""
+    counts = {"approve": 0, "revise": 0}
+    for (output,) in c.execute(
+        "select output from tasks where r=? and k glob 'challenge_*' and state='done'", (r,)
+    ):
+        try:
+            decision = json.loads(output)["decision"]
+            if decision in counts:
+                counts[decision] += 1
+        except (TypeError, KeyError, ValueError):
+            continue
+    return counts
+
+
 def director_schema():
     return recovery.contract("director_1")
 
@@ -437,9 +473,14 @@ def prompt(c, r, p, n):
         if not n["id"].startswith("idea_") or k[:-1] != n["id"][:-1]
     }
     cfg = controls.get(c, r)
+    def excerpt(value):
+        if not isinstance(value, str) or len(value) <= 600:
+            return value
+        return value[:390] + " … [abridged] … " + value[-190:]
+
     board = {
         key: {
-            field: value[:600] if isinstance(value, str) else value
+            field: excerpt(value)
             for field, value in item.items()
         }
         for key, item in board.items()
@@ -477,6 +518,19 @@ def prompt(c, r, p, n):
         n = dict(n, task=IDEA + " Combine the assigned frontier with the independent analogy "
                  "in research_seed. State what transfers and where it breaks in value. "
                  "If the analogy fails, keep the frontier and explain why. Stay in scope.")
+    independent = p.get("independent", [])
+    if n["id"] in independent:
+        # Retain user-provided material verbatim, including restrictions embedded in sources.
+        context.update(parents={}, decisions=[], portfolio={}, prior_research=[], wave_results=[])
+        n = dict(n, task=INDEPENDENT + IDEA.replace("Check the portfolio for prior failures.", ""))
+        if p.get("angles"):
+            context["perspective"] = p["lenses"][n["id"]]["perspective"]
+    elif n["id"].startswith("idea_") and n["id"].endswith("_a") and p["journal"]:
+        pivot = p["journal"][-1]
+        if pivot.get("action") == "explore":
+            context["omission_to_investigate"] = pivot["protocol"]
+            n = dict(n, task=n["task"] + " Prioritize the omitted mechanism in omission_to_investigate "
+                     "over any earlier analogy. Treat it as a hypothesis, subject to the original constraints.")
     lenses = p.get("lenses", {})
     if n["id"] in lenses:
         lens = lenses[n["id"]]
@@ -487,6 +541,8 @@ def prompt(c, r, p, n):
                  "If incompatible with the objective or a supplied constraint, explain why and adapt within scope.")
     if n["id"].startswith("director_") and lenses:
         context["assigned_lenses"] = lenses
+        context["independent_proposals"] = independent
+        context["design_history"] = design_history(c, r)
     if n["id"].startswith("director_") and p.get("landscape"):
         context["landscape"] = p["landscape"]
         context["pairings"] = p["pairings"]
@@ -577,7 +633,7 @@ def advance(c, r, k, text, p, event):
     if k.startswith("survey_"):
         p["landscape"][k] = structured(text, ["frontier", "analogy", "blindspot"])
         if len(p["landscape"]) == p["breadth"]:
-            p["reason"] = "Combine independent directions and challenge each analogy"
+            p["reason"] = "Compare crossed directions with an independent proposal"
             explore(c, r, p, sorted(p["landscape"]), event)
     elif k.startswith("idea_"):
         idea = structured(text, ["mechanism", "prediction", "control", "stop", "value"])
