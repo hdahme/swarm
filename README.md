@@ -79,6 +79,12 @@ To use automated workers, sign in to each CLI you want to use. Stop the manual s
 
 This opens [New run](http://127.0.0.1:8765/#new). Starting the server alone makes no model calls. Running the command again opens the existing server if its mode matches.
 
+## Organize requests
+
+Use the ••• menu beside a request to **Resolve** or **Hide** it. Switch from Inbox to Resolved or Hidden to reopen or unhide it. All requests searches across folders. Folder choices persist in the shared workspace and leave scheduling, reports and reviewer verdicts unchanged. Use Pause to stop new work.
+
+Use the default server at http://127.0.0.1:8765/ for both the dashboard and CLI. A separate SWARM_HOME creates an independent history.
+
 ## Give it a goal
 
 > Build a weekly reading digest from my saved articles. Group related ideas and flag conflicting claims.

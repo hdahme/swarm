@@ -483,6 +483,9 @@
       #requests button:hover {background:#e6e9e5}
       #requests button:focus-visible {outline-offset:-3px}
       #requests .projectRow b,.requestStep span:nth-child(2) {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .requestLine {display:grid;grid-template-columns:minmax(0,1fr) 30px;align-items:center}
+      .requestLine select {width:30px;padding:4px 0;text-align:center;appearance:none;border:0;background:transparent;cursor:pointer}
+      .requestLine select:hover {background:#e6e9e5}
       #requests .requestRow {display:grid;grid-template-columns:1fr auto;gap:5px;margin:2px 0;padding:10px 12px}
       #requests .requestRow[aria-current=true] {background:white;box-shadow:inset 0 0 0 1px #d9dcd6,0 1px 2px #1f302508}
       .requestTitle {grid-column:1/-1;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
@@ -549,6 +552,10 @@
       <nav id="rail" aria-label="Projects and requests">
         <div class="row spread" id="railTop"><strong>Projects</strong><small id="activeRequests"></small></div>
         <input type="search" id="findRequest" aria-label="Search requests" placeholder="Find project or request…">
+        <select id="requestFolder" aria-label="Request folder">
+          <option value="inbox">Inbox</option><option value="resolved">Resolved</option>
+          <option value="hidden">Hidden</option><option value="all">All requests</option>
+        </select>
         <label class="row"><input type="checkbox" id="openOnly"> Hide completed</label>
         <div id="requests"></div>
       </nav>
@@ -1224,7 +1231,9 @@
         try {
           const old = id, v = await api("state", { r: id, sidebar:true });
           if (old !== id) return;
-          const current = v.requests.find(r=>r.id===id) || v.requests[0];
+          const folder = $("requestFolder").value;
+          const current = v.requests.find(r=>r.id===id) ||
+            v.requests.find(r=>folder==="all" || (r.folder || "inbox")===folder);
           if (!current || !current.steps.length) {
             id = current?.id || "";
             updateRail(v.requests, id);
@@ -1236,7 +1245,7 @@
                 requestStatus(current) + ' · ' + esc(current.planner) + '</p><p>' +
                 (current.state === "planning" ? "The task graph will appear here when planning finishes." :
                   "No tasks started. Check the submitting terminal for details.") + '</p>'
-              : '<h1>No requests yet</h1><p>Start a new run or submit a request from T3. It will appear here automatically.</p>';
+              : v.requests.length ? '<h1>No requests in this folder</h1><p>Choose All requests to see other folders.</p>' : '<h1>No requests yet</h1><p>Start a new run or submit a request from T3. It will appear here automatically.</p>';
             return;
           }
           if (!v.run || v.run.id !== current.id) { id = current.id; again = true; return; }

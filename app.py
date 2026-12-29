@@ -73,6 +73,7 @@ def init():
             "repo text, planner text, created real, state text)"
         )
         c.execute("update planning set state='interrupted' where state='planning'")
+        c.execute("create table if not exists organization(id text primary key, folder text)")
         missions.init(c)
         controls.init(c)
         checkpoints.init(c)
@@ -653,6 +654,9 @@ def request_list(c):
         rows[step.pop("r")]["steps"].append(step)
     for row in c.execute("select * from planning"):
         rows[row["id"]] = dict(row, steps=[], commissioned=True)
+    for key, folder in c.execute("select id,folder from organization"):
+        if key in rows:
+            rows[key]["folder"] = folder
     return sorted(rows.values(), key=lambda row: row["created"], reverse=True)
 
 
@@ -731,6 +735,18 @@ def api(d):
             templates={g: template(g) for g in GOALS},
             goals=GOALS,
         )
+    if op == "organize":
+        folder = d.get("folder")
+        if folder not in ("inbox", "hidden", "resolved"):
+            raise ValueError("Unknown folder")
+        with db() as c:
+            if not c.execute("select id from runs where id=? union select id from planning where id=?", (r, r)).fetchone():
+                raise ValueError("Unknown request")
+            if folder == "inbox":
+                c.execute("delete from organization where id=?", (r,))
+            else:
+                c.execute("insert or replace into organization values(?,?)", (r, folder))
+        return True
     if op == "checkpoint":
         with db() as c:
             if not c.execute("select 1 from runs where id=?", (r,)).fetchone():

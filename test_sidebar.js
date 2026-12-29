@@ -43,3 +43,13 @@ test("mission console escapes evidence and reports measured concurrency",()=>{
   assert.match(html,/Peak concurrent.*?<strong>4/);
   assert.ok(!html.includes("<unsafe>"));
 });
+
+test("folders isolate selected requests and All searches across folders", () => {
+  const rows = [undefined, "hidden", "resolved"].map((folder,i) =>
+    ({folder,id:String(i),goal:"demo",steps:[],state:"complete"}));
+  const ids = folder => [...requestGroups(rows,"demo",false,"1",folder).values()].flat().map(r=>r.id);
+  assert.deepEqual(ids(undefined), ["0"]);
+  assert.deepEqual(ids("hidden"), ["1"]);
+  assert.deepEqual(ids("resolved"), ["2"]);
+  assert.deepEqual(ids("all"), ["0","1","2"]);
+});

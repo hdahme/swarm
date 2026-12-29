@@ -13,6 +13,18 @@ class SwarmTest(unittest.TestCase):
         app.ROOT = Path(temp.name)
         app.init()
 
+    def test_organize_preserves_execution(self):
+        r = app.create("Example", "", template("Single task"))
+        before = app.state(r)["run"]
+        for folder in ("resolved", "hidden", "inbox"):
+            app.api(dict(op="organize", r=r, folder=folder))
+            state = app.state(r, sidebar=True)
+            self.assertEqual(state["requests"][0].get("folder", "inbox"), folder)
+            self.assertEqual(state["run"], before)
+        for key, folder in [(r, "delete"), ("missing", "resolved")]:
+            with self.assertRaises(ValueError):
+                app.api(dict(op="organize", r=key, folder=folder))
+
     def test_validation(self):
         for name in app.GOALS:
             validate(template(name))
