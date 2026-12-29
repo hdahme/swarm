@@ -115,6 +115,58 @@ class MissionTests(unittest.TestCase):
             ),
         )
 
+    def test_estimated_budget(self):
+        import controls
+        self.start(limit=1,spend_cents=2650,deliveries=1,waves=1)
+        with app.db() as c:
+            r=self.r
+            self.assertTrue(controls.reserve(c,r,app.event,"first"))
+            controls.settle(c,r,dict(usd=1.25))
+            self.assertTrue(controls.reserve(c,r,app.event,"second"))
+            controls.settle(c,r,dict(input_tokens=20000,output_tokens=1000))
+            self.assertFalse(controls.reserve(c,r,app.event,"map",2))
+            self.assertTrue(controls.reserve(c,r,app.event,"trial",1))
+            self.assertTrue(controls.reserve(c,r,app.event,"third"))
+            self.assertFalse(controls.reserve(c,r,app.event,"fourth"))
+            self.assertEqual(controls.get(c,r)["spend"],dict(cap=2650,reported=125,tokens=25,trials=2000,unknown=500))
+        self.assertEqual(app.state(r)["run"]["state"],"paused")
+
+    def test_migrate_prior_spend(self):
+        self.start(limit=80)
+        self.claim("idea_")
+        with app.db() as c:
+            c.execute("update tasks set state='ready' where r=?",(self.r,))
+            app.event(c,self.r,"idea_0_a","model usage",json.dumps(dict(usd=1.25)))
+        app.api(dict(op="pause",r=self.r))
+        app.api(dict(op="spend_budget",r=self.r,confirmed=True,spend_cents=50000))
+        self.assertEqual(app.state(self.r)["controls"]["spend"]["reported"],125)
+        self.assertTrue(self.get()["spend_mode"])
+
+    def test_bounded_refill(self):
+        import concurrent.futures
+        self.start(limit=1, ceiling=8)
+        def attempt(_):
+            with app.db() as c:
+                return app.controls.reserve(c, self.r, app.event)
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            self.assertEqual(sum(pool.map(attempt, range(9))),8)
+        app.init()
+        state=app.state(self.r)
+        self.assertEqual(state["run"]["state"],"paused")
+        self.assertEqual(state["controls"]["used"],8)
+        self.assertEqual(state["controls"]["limit"],8)
+        self.assertEqual(sum(e["t"]=="attempts replenished" for e in state["events"]),2)
+        for ceiling in (7,101,True,8.5):
+            with self.assertRaises(ValueError):
+                app.api(dict(op="set_ceiling",r=self.r,ceiling=ceiling,confirmed=True))
+        with self.assertRaises(ValueError):
+            app.api(dict(op="set_ceiling",r=self.r,ceiling=12))
+        app.api(dict(op="set_ceiling",r=self.r,ceiling=12,confirmed=True))
+        self.assertEqual(app.state(self.r)["run"]["state"],"paused")
+        app.api(dict(op="resume",r=self.r))
+        self.assertIsNotNone(app.claim())
+        self.assertEqual(app.state(self.r)["controls"]["limit"],12)
+
     def test_pivot_memory_and_isolation(self):
         first = self.start()
         self.ideas()
@@ -353,3 +405,28 @@ class MissionTests(unittest.TestCase):
                 json.dumps(dict(structured_output=obj,result="")),"")))
         with patch("app.subprocess.Popen",side_effect=launch):
             self.assertEqual(json.loads(app.invoke(app.providers.CRITIC,"review",schema=schema)),obj)
+
+    def test_balance(self):
+        self.start(breadth=8, balanced=True)
+        workers=[app.claim()[3] for _ in range(8)]
+        self.assertEqual(set(workers[:4]),set(app.providers.POOL))
+        self.assertEqual([workers.count(w) for w in app.providers.POOL],[2]*4)
+        with app.db() as c:
+            for k in ["director_1","challenge_1","judge_1","trial_1","audit_1"]:
+                n=dict(id=k,worker="pinned")
+                missions.route(c,self.r,n,app.event)
+                self.assertEqual(n["worker"],"pinned")
+            n=dict(id="design_2_1",worker=app.providers.DESIGNER)
+            missions.route(c,self.r,n,app.event)
+            self.assertNotEqual(n["worker"],app.providers.CRITIC)
+        self.assertEqual(sum(x["calls"] for x in app.state(self.r)["activity"]["providers"].values()),8)
+
+    def test_provider_isolation(self):
+        from unittest.mock import Mock
+        for w in [app.providers.GEMINI,app.providers.OLLAMA,"opencode:other/model"]:
+            def launch(args, **kw):
+                self.assertEqual("OLLAMA_API_KEY" in kw["env"],w==app.providers.OLLAMA)
+                if w.startswith("opencode"):self.assertIn("--pure",args)
+                return Mock(returncode=0,communicate=Mock(return_value=("", "")))
+            with patch.dict("os.environ",OLLAMA_API_KEY="fixture"),patch("app.subprocess.Popen",side_effect=launch),patch("providers.decode",return_value="ok"):
+                self.assertEqual(app.invoke(w,"test"),"ok")

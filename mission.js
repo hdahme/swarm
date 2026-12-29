@@ -5,6 +5,7 @@ function missionHandoff(tasks, activity) {
   const last=events.find(e=>e.t==="published" && tasks.some(t=>t.id===e.k && t.worker==="t3"));
   const receipt=last?"Swarm received "+last.k+" from T3 at "+new Date(last.at*1000).toLocaleTimeString()+". ":"";
   if(tasks.some(t=>t.state==="failed"))return ["Needs attention","Inspect the failed step before retrying."];
+  if(runState==="paused" && events.find(e=>["pause","resume","estimated spend limit reached"].includes(e.t))?.t==="estimated spend limit reached")return ["Budget reached","The next reservation exceeds the remaining estimated budget."];
   if(runState==="paused")return ["Paused","Resume the mission to dispatch more work."];
   if(runState==="complete")return ["Mission closed",receipt+"Outcome · "+verdict];
   if(pending.some(t=>t.worker==="manual"))return ["Your input needed","Open the waiting task to continue."];
@@ -58,7 +59,8 @@ function missionConsole(p, tasks, activity, esc) {
   return '<section class="panel mission"><div class="row spread"><strong>Mission control · '+esc(p.status)+
     '</strong><small>Deadline · '+esc(deadline)+'</small></div><div class="handoff"><strong>'+esc(owner)+'</strong> · '+esc(handoff)+'</div><div class="missionStats">'+
     head("Active slots",activity.running)+head("Peak concurrent",activity.peak)+head("Wave size",p.width||p.breadth)+
-    head("Waves",p.waves+" / "+p.max_waves)+head("T3 trials",p.iteration+" / "+p.rounds)+'</div>'+
+    head("Waves",p.spend_mode?p.waves:p.waves+" / "+p.max_waves)+head("T3 trials",p.spend_mode?p.iteration:p.iteration+" / "+p.rounds)+'</div>'+
+    (p.balanced?paragraph("Provider calls · estimated USD",Object.entries(activity.providers||{}).map(([name,x])=>name+" "+x.calls+" ($"+(x.cents/100).toFixed(2)+")").join(" · ")):"")+
     (waiting.length?'<p>Needs attention · '+waiting.map(t=>link(t.id,t.role)).join(" ")+'</p>':"")+
     (p.batch?'<div class="laneCards">'+Object.values(p.batch).map(laneCard).join("")+'</div>' :paragraph("Current hypothesis",selected?.mechanism))+paragraph("Why",p.reason)+
     paragraph("Latest reflection",last?.reflection)+
@@ -82,10 +84,12 @@ function missionForm() {
     const request={confirmed:true,approve_t3:true};
     for(const k of ["goal","repo","target","audit_target","criteria","src"]) request[k]=fields.get(k).trim();
     for(const k of ["hours","waves","deliveries","breadth","lanes","limit"]) request[k]=Number(fields.get(k));
-    for(const k of ["memory","reproduce","gemini"]) request[k]=fields.has(k);
+    for(const k of ["memory","reproduce","gemini","balanced"]) request[k]=fields.has(k);
+    if(fields.get("ceiling")) request.ceiling=Number(fields.get("ceiling"));
+    if(fields.get("spend")) request.spend_cents=100*Number(fields.get("spend"));
     request.inspect=fields.get("inspect").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     request.approve_execution=request.reproduce;
-    if (!confirm("Allow up to "+request.limit+" attempts including up to "+request.deliveries+" T3 deliveries in "+request.repo+"?\n"+
+    if (!confirm((request.spend_cents?"Use an estimated $"+request.spend_cents/100+" budget instead of attempt, wave and trial limits. Actual charges may exceed estimates in ":"Allow up to "+(request.ceiling||request.limit)+" attempts including up to "+request.deliveries+" T3 deliveries in ")+request.repo+"?\n"+
       "Up to "+request.lanes+" simultaneous trials. Parallel workers may write separate trial directories and share their receipt.txt and latest.csv for review. Models may incur charges. T3 can edit this checkout. "+
       (request.memory?"Project findings will be shared with mission workers. ":"")+
       (request.inspect.length?"Review files shared with audit workers: "+request.inspect.join(", ")+". ":"")+

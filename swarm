@@ -58,8 +58,11 @@ def main():
     m.add_argument("--breadth",type=int,default=3)
     m.add_argument("--deliveries",type=int,default=8)
     m.add_argument("--limit",type=int,default=60)
+    m.add_argument("--spend-usd",type=int,help="Estimated mission dollars instead of call, wave and trial counts")
+    m.add_argument("--ceiling",type=int,help="Allow automatic 5-attempt increases up to this total (max 100)")
     m.add_argument("--inspect",action="append",default=[])
     m.add_argument("--no-memory",action="store_true",help="Do not attach prior project findings")
+    m.add_argument("--balanced",action="store_true",help="Share flexible research across Codex, Claude, Gemini and Ollama Cloud via OpenCode")
     m.add_argument("--gemini",action="store_true",help="Include Antigravity Gemini in independent research")
     m.add_argument("--reproduce",action="store_true",help="Authorize sandboxed independent Python calculations")
     m.add_argument("--execute",action="store_true",help="Allow project history sharing, provider calls and T3 edits")
@@ -82,10 +85,10 @@ def main():
             parser.error("Provide --thread outside T3")
         args=dict(goal=a.goal,criteria=a.criteria,repo=str(Path(a.repo).expanduser().resolve()),
                   target=a.thread,audit_target=a.audit_thread,hours=a.hours,waves=a.waves,lanes=a.lanes,breadth=a.breadth,deliveries=a.deliveries,
-                  limit=a.limit,inspect=engineering.inspection_paths(a.inspect),memory=not a.no_memory,
-                  gemini=a.gemini,reproduce=a.reproduce)
+                  limit=a.limit,spend_cents=None if a.spend_usd is None else a.spend_usd*100,ceiling=a.ceiling,inspect=engineering.inspection_paths(a.inspect),memory=not a.no_memory,
+                  balanced=a.balanced,gemini=a.gemini,reproduce=a.reproduce)
         if not a.execute:
-            return dict(preview=args,source=str(a.source or ""),workers=[providers.DESIGNER,providers.CRITIC],
+            return dict(preview=args,source=str(a.source or ""),workers=list(providers.POOL) if a.balanced else [providers.DESIGNER,providers.CRITIC],
                         permissions="No calls or edits. Use --execute to commission.")
         run=api("mission",**args,src=a.source.read_text() if a.source else "",
                 confirmed=True,approve_t3=True,approve_execution=a.reproduce)
@@ -98,9 +101,10 @@ def main():
         state = api("state", r=a.run)
         if a.full:
             return state
+        budget=state["controls"].get("spend")
         return dict(run=state["run"]["state"], review=(state["review"] or {}).get("status"),
-                    activity=state["activity"],budget=state["controls"]["limit"], used=state["controls"]["used"],
-                    progress={k:(state["review"] or {}).get(k) for k in ("iteration","rounds","reason")},
+                    activity=state["activity"],budget=budget or state["controls"]["limit"],ceiling=None if budget else state["controls"].get("ceiling",state["controls"]["limit"]), used=state["controls"]["used"],
+                    progress={k:(state["review"] or {}).get(k) for k in (("iteration","reason") if budget else ("iteration","rounds","reason"))},
                     tasks={t["k"]: [t["state"],t["worker"]] for t in state["tasks"]},
                     latest=state["events"][:3])
     if not a.thread:

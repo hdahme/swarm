@@ -110,7 +110,7 @@ def request(c, r, k, policy, node):
                 **({"checkout": policy["repo"]} if policy.get("repo") else {}),
                 "criteria": policy["criteria"],
                 "review_files": policy.get("inspect", []),
-                "remaining_revisions": policy["rounds"] - policy["iteration"],
+                "remaining_revisions": "spend limited" if policy.get("spend_mode") else policy["rounds"] - policy["iteration"],
                 **({"follow_up": policy["follow_up"]} if policy.get("follow_up") else {}),
                 "reports": reports,
             },

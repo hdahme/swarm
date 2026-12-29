@@ -3,6 +3,7 @@
 import json
 import time
 import providers
+import spend
 
 DEFAULT = dict(
     limit=60,
@@ -57,8 +58,51 @@ def save(c, r, cfg):
     c.execute("insert or replace into controls values(?,?)", (r, json.dumps(cfg)))
 
 
-def reserve(c, r, event):
+def set_ceiling(c, r, ceiling, event):
     cfg = get(c, r)
+    if type(ceiling) is not int or not cfg["limit"] <= ceiling <= 100:
+        raise ValueError("Ceiling must be between the current attempt limit and 100")
+    cfg["ceiling"] = ceiling
+    save(c, r, cfg)
+    event(c, r, "", "attempt ceiling set", str(ceiling))
+
+
+def enable_spend(c,r,cap,event):
+    cfg=get(c,r)
+    spend.enable(c,r,cfg,cap,event)
+    save(c,r,cfg)
+
+
+def settle(c,r,receipt):
+    cfg=get(c,r)
+    if "spend" in cfg:
+        ledger=cfg["spend"]
+        kind,cost=spend.charge(receipt)
+        ledger["unknown"]-=spend.MODEL
+        ledger[kind]+=cost
+        save(c,r,cfg)
+
+
+def remaining(cfg):
+    if "spend" in cfg:
+        ledger=cfg["spend"]
+        return max(0,(ledger["cap"]-spend.total(ledger))//spend.MODEL)
+    return cfg.get("ceiling", cfg["limit"]) - cfg["used"]
+
+
+def reserve(c, r, event, k="", units=0):
+    cfg = get(c, r)
+    if "spend" in cfg:
+        if not spend.reserve(c,r,k,cfg,event,units):
+            return False
+        save(c,r,cfg)
+        return True
+    # Runs without explicit opt-in retain their fixed limit. The caller holds
+    # BEGIN IMMEDIATE across both replenishment and the attempt reservation.
+    if cfg["used"] >= cfg["limit"] and remaining(cfg) > 0:
+        old = cfg["limit"]
+        cfg["limit"] = min(old + 5, cfg["ceiling"])
+        event(c, r, "", "attempts replenished", f"{old} → {cfg['limit']} of {cfg['ceiling']}")
     if cfg["used"] >= cfg["limit"]:
         c.execute("update runs set state='paused' where id=?", (r,))
         event(c, r, "", "call limit reached", str(cfg["limit"]))

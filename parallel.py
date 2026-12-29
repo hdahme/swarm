@@ -23,8 +23,8 @@ def fanout(m, c, r, p, k, event):
     cfg = controls.get(c, r)
     width = min(
         p.get("lanes", 1),
-        p["rounds"] - p["iteration"],
-        (cfg["limit"] - cfg["used"] - 2) // (7 + bool(p.get("audit_target"))),
+        p["lanes"] if p.get("spend_mode") else p["rounds"] - p["iteration"],
+        (controls.remaining(cfg) - 2) // (7 + bool(p.get("audit_target"))),
     )
     others = sorted(
         (
@@ -306,7 +306,7 @@ def dispatch_approved(m, c, r, p, event):
     for lane in p["batch"].values():
         if lane["status"] != "approved":
             continue
-        if p["iteration"] >= p["rounds"]:
+        if not p.get("spend_mode") and p["iteration"] >= p["rounds"]:
             raise ValueError("Trial limit reached")
         p["iteration"] += 1
         key = "trial_" + str(p["iteration"])

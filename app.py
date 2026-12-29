@@ -376,8 +376,10 @@ def claim():
         if n["worker"] == "t3" and not LIVE:
             return
         if row["mode"] != "demo" and n["worker"] not in ("experiment", "t3"):
-            if not LIVE or not controls.reserve(c, r, event):
+            if not LIVE or not controls.reserve(c, r, event, k):
                 return
+        if row["mode"] != "demo":
+            missions.route(c,r,n,event)
         c.execute(
             "update tasks set state='running',attempt=attempt+1 where r=? and k=?",
             (r, k),
@@ -493,6 +495,14 @@ def invoke(w, msg, cents=0, receipt=None, *, schema=None):
             for k, v in os.environ.items()
             if k in ("HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM", "SHELL")
         }
+        if w == providers.OLLAMA:
+            key = ROOT / "ollama-key"
+            if os.environ.get("OLLAMA_API_KEY"):
+                env["OLLAMA_API_KEY"] = os.environ["OLLAMA_API_KEY"]
+            elif key.is_file() and not key.is_symlink():
+                meta = key.stat()
+                if meta.st_uid == os.getuid() and not meta.st_mode & 0o077:
+                    env["OLLAMA_API_KEY"] = key.read_text().strip()
         binary = executable(providers.BIN[w.split(":")[0]])
         args, msg = providers.prepare(w, binary, out, msg, env, cents)
         if schema is not None and w == providers.CRITIC:
@@ -524,6 +534,9 @@ def invoke(w, msg, cents=0, receipt=None, *, schema=None):
 
 def dispatch(r, k, payload):
     target, message = payload
+    units = 1
+    if k.startswith("map_"):
+        units = max(1,len(json.loads(message.splitlines()[-1])["jobs"]))
     binary = executable("t3")
     try:
         with db() as c:
@@ -556,7 +569,7 @@ def dispatch(r, k, payload):
             )
         if c.execute("select state from runs where id=?", (r,)).fetchone()[
             0
-        ] != "active" or not controls.reserve(c, r, event):
+        ] != "active" or not controls.reserve(c, r, event, k, units):
             c.execute(
                 "update tasks set state='ready',attempt=attempt-1 where r=? and k=?",
                 (r, k),
@@ -601,6 +614,7 @@ def work():
                 result = invoke(w, q, cfg["cents"], receipt, schema=schema)
                 if receipt:
                     with db() as c:
+                        controls.settle(c,r,receipt)
                         event(c, r, k, "model usage", json.dumps(receipt))
             if m == "audit":
                 with db() as c:
@@ -698,7 +712,7 @@ def state(r, sidebar=False):
         policy = json.loads(row[0]) if row else None
         events=[dict(x) for x in c.execute("select * from events where r=? order by seq desc",(r,))]
         return dict(
-            activity=missions.activity(events),
+            activity=dict(missions.activity(events),providers=missions.provider_usage(tasks,events)),
             **extra,
             checkpoint=checkpoints.status(c, r, ROOT),
             controls=controls.get(c, r),
@@ -908,6 +922,19 @@ def api(d):
             controls.save(c, r, cfg)
             event(c, r, "", "future audits canceled")
             return True
+        if op == "spend_budget":
+            policy = missions.policy(c,r)
+            if d.get("confirmed") is not True or not policy or a["state"]!="paused":
+                raise ValueError("Confirm the estimate for a paused mission")
+            controls.enable_spend(c,r,d.get("spend_cents"),event)
+            policy["spend_mode"]=True
+            missions.save(c,r,policy)
+            return True
+        if op == "set_ceiling":
+            if d.get("confirmed") is not True or not missions.policy(c,r) or a["state"] not in ("active","paused"):
+                raise ValueError("Confirm the attempt ceiling for an open mission")
+            controls.set_ceiling(c,r,d.get("ceiling"),event)
+            return True
         if op == "raise_limit":
             cfg = controls.get(c, r)
             limit = d.get("limit")
@@ -918,6 +945,8 @@ def api(d):
             ):
                 raise ValueError("Approve a larger call limit, up to 100")
             cfg["limit"] = limit
+            if "ceiling" in cfg:
+                cfg["ceiling"] = max(limit, cfg["ceiling"])
             controls.save(c, r, cfg)
             event(c, r, "", "call limit increased", str(limit))
             return True

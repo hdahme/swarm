@@ -130,12 +130,47 @@ def add(c, r, key, role, worker, after, task, event):
     event(c, r, key, "ready", role)
 
 
+def route(c, r, node, event):
+    """Balance dispatches under the claim transaction. Preserve review separation."""
+    key = node["id"]
+    if not key.startswith(("idea_", "design_", "adversary_")):
+        return
+    p = policy(c, r)
+    if not p or not p.get("balanced"):
+        return
+    pool = providers.POOL if key.startswith("idea_") else tuple(
+        w for w in providers.POOL if w != p["worker"])
+    counts = dict.fromkeys(pool, 0)
+    prior = set()
+    wave = key.rsplit("_", 1)[0] if key.startswith("idea_") else None
+    for k, worker in c.execute(
+        "select k,detail from events where r=? and t='provider assigned'", (r,)
+    ):
+        if worker in counts:
+            counts[worker] += 1
+            if k == key or (wave and k.rsplit("_", 1)[0] == wave):
+                prior.add(worker)
+    # Include dispatches before opt-in, and pinned work outside the pool.
+    for w, n in c.execute("""
+        select json_extract(spec,'$.worker'),sum(attempt) from tasks t
+        where r=? and attempt>0 and not exists
+        (select 1 from events e where e.r=t.r and e.k=t.k and e.t='provider assigned')
+        group by 1""", (r,)):
+        if w in counts:
+            counts[w] += n
+    choices = [w for w in pool if w not in prior] or list(pool)
+    worker = min(choices, key=counts.get)
+    node["worker"] = worker
+    c.execute("update tasks set spec=? where r=? and k=?", (json.dumps(node),r,key))
+    event(c,r,key,"provider assigned",worker)
+
+
 def explore(c, r, p, after, event):
     wave = p["waves"]
     p["waves"] += 1
     cfg = controls.get(c, r)
     # Leave capacity for synthesis. A wave may shrink as the call budget runs down.
-    p["width"] = min(p["breadth"], max(2, cfg["limit"] - cfg["used"] - 1))
+    p["width"] = min(p["breadth"], max(2, controls.remaining(cfg) - 1))
     p["status"] = "exploring"
     roles = [
         "first principles",
@@ -192,6 +227,7 @@ def start(c, d, repo, event):
     now = time.time()
     p = dict(
         mission=True,
+        balanced=d.get("balanced") is True,
         breadth=breadth,
         researchers=researchers,
         repo=repo,
@@ -222,6 +258,11 @@ def start(c, d, repo, event):
     parallel.configure(p,d.get("lanes",1))
     c.execute("insert into runs values(?,?,?,'custom','active',?)", (r, goal, src, now))
     controls.configure(c, r, dict(limit=d["limit"]))
+    if d.get("spend_cents") is not None:
+        controls.enable_spend(c,r,d["spend_cents"],event)
+        p["spend_mode"]=True
+    elif d.get("ceiling") is not None:
+        controls.set_ceiling(c, r, d["ceiling"], event)
     event(
         c,
         r,
@@ -294,12 +335,16 @@ def prompt(c, r, p, n):
         decisions=p["journal"][-6:],
         parents=parents,
         remaining=dict(
-            calls=cfg["limit"] - cfg["used"],
+            calls=controls.remaining(cfg),
             deliveries=p["rounds"] - p["iteration"],
             waves=p["max_waves"] - p["waves"],
             seconds=int(p["deadline"] - time.time()),
         ),
     )
+    if p.get("spend_mode"):
+        ledger=cfg["spend"]
+        context["remaining"] = dict(estimated_usd=(ledger["cap"]-controls.spend.total(ledger))/100,
+            seconds=int(p["deadline"]-time.time()), policy="Spend replaces earlier turn, wave and delivery limits. Ignore obsolete final-delivery language. Continue distinct high-value trials and verification while useful, respect frozen stops and close when evidence suffices. Allow $20 per experiment and $5 per review call.")
     if n["id"].startswith("audit_"):
         context["required_metric"] = p["metric"][0] if p["metric"] else "missing"
         context["parents"] = {"raw_inputs": p["inputs"]}
@@ -433,11 +478,11 @@ def advance(c, r, k, text, p, event):
         p["reason"] = decision["reason"]
         event(c, r, k, "reflection", decision["reflection"][:500])
         if action == "explore":
-            if p["waves"] >= p["max_waves"]:
+            if not p.get("spend_mode") and p["waves"] >= p["max_waves"]:
                 return stop(c, r, p, "budget", "Hypothesis wave limit", event)
             explore(c, r, p, [k], event)
         elif action == "test":
-            if p["iteration"] >= p["rounds"]:
+            if not p.get("spend_mode") and p["iteration"] >= p["rounds"]:
                 return stop(c, r, p, "budget", "Engineering delivery limit", event)
             item = p["portfolio"].get(idea)
             if not item or item["state"] == "duplicate":
@@ -776,3 +821,23 @@ def metric(text):
         except ValueError:
             pass
     return None
+
+
+def provider_usage(tasks, events):
+    workers = {t["k"]:t["worker"] for t in tasks}
+    totals = {}
+    for e in reversed(events):
+        key = e["k"]
+        if e["t"] == "provider assigned":
+            workers[key] = e["detail"]
+        worker = workers.get(key, "")
+        if worker not in providers.POOL or e["t"] not in ("started","model usage"):
+            continue
+        name = dict(zip(providers.POOL, ("Codex","Claude","Gemini","Ollama")))[worker]
+        row = totals.setdefault(name,dict(calls=0,cents=0))
+        if e["t"] == "started":
+            row["calls"] += 1
+            row["cents"] += controls.spend.MODEL
+        else:
+            row["cents"] += controls.spend.charge(json.loads(e["detail"]))[1]-controls.spend.MODEL
+    return totals

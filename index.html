@@ -755,9 +755,12 @@
           <label>Waves<input type="number" required name="waves" value="4" min="1" max="20"></label>
           <label>T3 deliveries<input type="number" required name="deliveries" value="8" min="1" max="20"></label>
           <label>Attempts<input type="number" required name="limit" value="60" min="1" max="100"></label>
+          <label>Estimated USD instead of counts<input type="number" name="spend" min="1" max="1000000" placeholder="Off"></label>
+          <label>Auto-refill ceiling<input type="number" name="ceiling" placeholder="Off" min="1" max="100"></label>
           <label>Hours<input type="number" required name="hours" value="72" min="1" max="720"></label>
         </div>
         <small>Codex Astra and Claude Opus · Use 2–4 lanes for parallel T3 children with a dedicated research folder and one latest.csv review path. Attempts include retries and T3. No dollar cap.</small>
+        <label><input name="balanced" type="checkbox"> Balance research across Codex, Claude, Gemini and Ollama Cloud via OpenCode. Shares mission context with all four.</label>
         <label><input name="gemini" type="checkbox"> Add Gemini via Antigravity to waves of three or more</label>
         <label><input name="memory" type="checkbox" checked> Share prior project findings with workers</label>
         <label><input name="reproduce" type="checkbox"> Authorize isolated Python reproduction for each trial</label>
@@ -1147,10 +1150,14 @@
         $("title").textContent = a.goal;
         $("missionView").innerHTML=missionConsole(review,T,{...data.activity,runState:a.state,verdict:review?.status,events:data.events,steps:data.requests?.find(r=>r.id===a.id)?.steps,receipts:data.events.filter(e=>e.t==="model usage").map(e=>({...JSON.parse(e.detail),key:e.k}))},esc);
         const control = data.controls;
+        const ledger=control.spend;
+        const dollars=n=>"$"+(n/100).toFixed(2);
+        const estimate=ledger?ledger.reported+ledger.tokens+ledger.trials+ledger.unknown:0;
         $("limits").innerHTML = a.mode==="demo" ? "" :
           '<div class="panel" style="padding:12px;margin-bottom:12px"><div class="row spread"><small>' +
-          control.used + '/' + control.limit + ' attempts · peak concurrency ' + data.activity.peak + ' · ' + data.audits.length + ' audits</small>' +
-          (a.state!=="complete" && control.used>=control.limit ? btn("Increase call limit","raise_limit") : "") +
+          (ledger ? "Estimated "+dollars(estimate)+" of "+dollars(ledger.cap)+" · "+dollars(ledger.cap-estimate)+" remaining · "+control.used : control.used + '/' + control.limit) + ' attempts · peak concurrency ' + data.activity.peak + ' · ' + data.audits.length + ' audits</small>' +
+          (ledger ? '<small>Reported '+dollars(ledger.reported)+' · Token estimate '+dollars(ledger.tokens)+' · T3 allowance '+dollars(ledger.trials)+' · Pending or unmetered '+dollars(ledger.unknown)+'</small>' : review?.mission && a.state!=="complete" ? '<small>'+((control.ceiling||0)>control.limit?'Auto-refill · 5 at a time up to '+control.ceiling:'Fixed limit')+'</small>'+btn("Set ceiling","set_ceiling") : "") +
+          (!ledger && a.state!=="complete" && control.used>=control.limit && !(control.ceiling>control.limit) ? btn("Increase call limit","raise_limit") : "") +
           (control.count && a.state!=="complete" ? btn("Cancel future audits","cancel_audits") : "") +
           '</div>' + (control.path ? '<p class="copy">' + esc(control.path) + '</p>' : '') +
           data.audits.map(x=>'<details><summary>Audit ' + x.seq + ' · ' + esc(control.audit) + ' · ' + esc(x.state) +
@@ -1325,6 +1332,12 @@
         if(a==="checkpoint"){
           b.disabled=true;
           awaitCheckpoint(b);
+          return;
+        }
+        if (a==="set_ceiling") {
+          const {limit,ceiling}=data.controls;
+          const value=prompt("Approve automatic increases of 5 attempts up to this total (max 100). Set "+limit+" to disable. Additional calls can incur charges. Paused missions require Resume.",ceiling||limit);
+          if(value) act(a,{ceiling:Number(value),confirmed:true});
           return;
         }
         if (a==="raise_limit") {

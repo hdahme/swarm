@@ -42,10 +42,17 @@ CARDS = {
 }
 
 
+GEMINI = "antigravity:gemini-4-hydrogen-high"
+OLLAMA = "opencode:ollama-cloud/kimi-k3"
+POOL = (DESIGNER, CRITIC, GEMINI, OLLAMA)
+CARDS["research"].update(worker=GEMINI, label="Gemini Hydrogen · High",
+                         url="https://antigravity.google/")
+
+
 def valid(worker):
     if not isinstance(worker, str):
         return False
-    if worker == "manual" or worker in BIN:
+    if worker in ("manual", "antigravity:gemini-4-carbon-high") or worker in BIN:
         return True
     if any(worker == v["worker"] for v in CARDS.values()):
         return True
@@ -109,7 +116,7 @@ def prepare(worker, binary, out, msg, env, cents=0):
     else:
         args = [
             "run",
-            "--standalone",
+            "--pure",
             "--agent",
             "plan",
             "--format",
