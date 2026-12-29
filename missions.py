@@ -2,6 +2,7 @@
 
 import math
 import parallel
+import landscape
 import sys
 import json
 import re
@@ -55,7 +56,10 @@ choice. Do not assume an archive, paid data, historical snapshots or a precomput
 IDEA = """Independently propose a falsifiable mechanism that addresses the objective.
 Check the portfolio for prior failures. Specify a different causal explanation, a prediction,
 matched control, discriminating observation, likely cost and stopping rule. Return only JSON
-{"mechanism":"short stable name","prediction":"...","control":"...","stop":"...","value":"expected information per cost"}."""
+{"family":"broad causal class, reuse archive labels","cost":"low, medium or high","mechanism":"short stable name","prediction":"...","control":"...","stop":"...","value":"expected information per cost"}.
+When given an elite seed, vary its causal mechanism with a new falsifier. Address any assigned
+failure by proposing a distinct hypothesis explaining the observation and a separating test.
+For defects or inconclusive evidence repair the measurement before drawing conclusions."""
 DIRECT = """You own the objective. Reflect after this milestone. Compare the evidence with the mission,
 identify what changed, strongest dissent, remaining alternatives, value of the next experiment
 and opportunity cost. Distinguish rejecting one mechanism from exhausting a research program.
@@ -80,7 +84,14 @@ For test give a self-contained preregistration with baseline, predicted effect, 
 costs, error checks and stop rule. Reopening a tested idea requires a specific defect or new evidence.
 Return only JSON {"action":"test","idea":"idea_0_a","reason":"decision and tradeoffs",
 "reflection":"what was learned and what to change","protocol":"next test or executive conclusion",
-"reopen":"empty string unless revisiting"}. For test supply the selected portfolio ID. For success cite the exact most recent verified idea ID. Use an empty idea only for other actions. If verification is unavailable, report limitations and exhaust useful work before stopping."""
+"reopen":"empty string unless revisiting","comparisons":[]}.
+For test with competing proposed ideas, provide 2–8 cheap feasible candidate tests in comparisons.
+Each object has idea and rival (distinct proposed IDs), event (one measurable binary outcome),
+p and q (integer percent chances of that same event under idea and rival respectively),
+cost (integer 1 cheapest to 5 most costly, on a common scale), and protocol (complete standalone
+preregistration for this test). Swarm selects the largest probability gap per cost. Use [] for
+other actions or if no meaningful comparison exists, explaining any exception in reason.
+Use revision notes to request a new explanatory hypothesis on exploration.. For test supply the selected portfolio ID. For success cite the exact most recent verified idea ID. Use an empty idea only for other actions. If verification is unavailable, report limitations and exhaust useful work before stopping."""
 CHALLENGE = """Independently red-team the selected protocol. Check assumptions, leakage, matched
 controls, safety, duplication and falsifiers. Check whether selection favors easily indexed cases,
 whether a snapshot is mistaken for a transition or engagement for growth, and whether validation costs erase the claimed advantage. Give a concrete failure example. Return only JSON
@@ -89,8 +100,11 @@ Approve only when safe, clearly scoped and scientifically sound. Revise returns 
 JUDGE = """Review actual evidence. Recompute a number, trace a counterexample and check the frozen
 prediction against the control. Separate self-report, snapshots and any independent checks.
 A successful script exit alone proves nothing. Identify precise errors, unresolved threats,
-and the highest-value next discriminating test. Return only JSON
-{"decision":"supported or rejected or inconclusive or defect","evidence":"observations with provenance",
+and the highest-value next discriminating test. For rejection name the observed contradiction
+and failed assumption in evidence. In next propose a new causal hypothesis explaining that
+observation and how to distinguish it. For defects or uncertainty specify a repair.
+Rate objective attainment from 0 (none) to 100 (fully meets criteria) consistently across trials. Return only JSON
+{"quality":"integer 0 to 100","decision":"supported or rejected or inconclusive or defect","evidence":"observations with provenance",
 "next":"next action and falsifier or reason to stop","revisit":"what new evidence would change the decision"}."""
 
 
@@ -161,6 +175,7 @@ def memory(c, repo, goal):
                 "mechanism",
                 "decision",
                 "evidence",
+                "revision",
                 "revisit",
                 "replay",
                 "next",
@@ -459,6 +474,7 @@ def director_schema():
 
 
 def prompt(c, r, p, n):
+    journal = p["journal"]
     p=parallel.scoped(p,n["id"])
     a = c.execute("select goal,src from runs where id=?", (r,)).fetchone()
     parents = {
@@ -501,6 +517,25 @@ def prompt(c, r, p, n):
             seconds=int(p["deadline"] - time.time()),
         ),
     )
+    if n["id"].startswith(("idea_", "director_")):
+        context["archive"] = p.get("archive", {})
+        if n["id"].startswith("idea_"):
+            slot = ord(n["id"][-1]) - ord("a")
+            context["elite_seed"] = landscape.seed(p, slot)
+            notes = [j["finding"]["revision"] for j in reversed(p["journal"])
+                     if "revision" in j.get("finding", {})]
+            if slot < len(notes):
+                context["assigned_failure"] = notes[slot]
+    if n["id"].startswith("challenge_"):
+        entry = next((j for j in reversed(journal) if j.get("idea") == p["selected"]), {})
+        if entry.get("comparison"):
+            context["selected_test"] = entry["comparison"]
+    if n["id"].startswith("judge_"):
+        item = p["portfolio"][p["selected"]]
+        context["review_note"] = dict(
+            assumption=item["prediction"][:400], observation=p.get("metric"),
+            question="Which observation, if any, contradicts this assumption? Explain it with a new hypothesis.",
+        )
     if p.get("spend_mode"):
         ledger=cfg["spend"]
         context["remaining"] = dict(estimated_usd=(ledger["cap"]-controls.spend.total(ledger))/100,
@@ -638,6 +673,12 @@ def advance(c, r, k, text, p, event):
     elif k.startswith("idea_"):
         idea = structured(text, ["mechanism", "prediction", "control", "stop", "value"])
 
+        raw = json.loads(text)
+        if "family" in raw:
+            idea.update(structured(text, ["family", "cost"]))
+            if idea["cost"] not in ("low", "medium", "high") or len(idea["family"]) > 100:
+                raise ValueError("Use a short family and low, medium or high cost")
+
         def name(s):
             return "".join(ch for ch in s.casefold() if ch.isalnum())
 
@@ -682,6 +723,11 @@ def advance(c, r, k, text, p, event):
             "exhausted",
         ):
             raise ValueError("Invalid director action")
+        if action == "test":
+            chosen = landscape.select(p["portfolio"], raw.get("comparisons", []))
+            if chosen:
+                idea = chosen["idea"]
+                decision.update(comparison=chosen, protocol=chosen["protocol"])
         decision.update(idea=idea, task=k)
         p["journal"].append(decision)
         p["reason"] = decision["reason"]
@@ -853,11 +899,6 @@ def advance(c, r, k, text, p, event):
             audit_match=p.get("audit_match"),
             idea=p["selected"],
         )
-        c.execute(
-            "insert into findings values(?,?,?,?,?)",
-            (p["repo"], r, k, time.time(), json.dumps(record)),
-        )
-        p["journal"][-1]["finding"] = x
         p["verified"] = (
             x["decision"] == "supported"
             and (p["reproduce"] or bool(p.get("audit_target")))
@@ -866,6 +907,18 @@ def advance(c, r, k, text, p, event):
             and not p["checks"]
             and p["report_status"] == "ready"
         )
+        quality = json.loads(text).get("quality", "0")
+        if not isinstance(quality, str) or not re.fullmatch(r"100|[0-9]{1,2}", quality):
+            raise ValueError("Expected quality from 0 to 100")
+        record.update(quality=int(quality), verified=p["verified"])
+        landscape.learn(p, record)
+        if "revision" in record:
+            x["revision"] = record["revision"]
+        c.execute(
+            "insert into findings values(?,?,?,?,?)",
+            (p["repo"], r, k, time.time(), json.dumps(record)),
+        )
+        p["journal"][-1]["finding"] = x
         if not p.get("_lane"):
             direct(c, r, p, [p["latest"], k], event)
     if not p.get("_lane"): save(c, r, p)

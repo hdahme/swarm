@@ -169,13 +169,17 @@ class Parallel(test_missions.unittest.TestCase):
             self.finish(
                 j,
                 dict(
-                    decision="rejected",
+                    decision="supported" if j == "judge_1" else "rejected",
                     evidence="negative " + j,
                     next="pivot",
                     revisit="none",
                 ),
             )
         self.assertEqual(len(self.get()["last_wave"]), 3)
+        self.assertEqual(next(iter(self.get()["archive"].values()))["trial"], "trial_1")
+        notes = [v["revision"] for v in self.get()["portfolio"].values() if "revision" in v]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("negative judge_2", notes[0])
         if reproduce:
             self.assertEqual(
                 sum(x["replay"] is True for x in self.get()["last_wave"]), 2
