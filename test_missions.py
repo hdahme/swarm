@@ -115,6 +115,57 @@ class MissionTests(unittest.TestCase):
             ),
         )
 
+    def test_comparison_to_revision(self):
+        self.start()
+        self.ideas()
+        k, _ = self.claim("director_")
+        cheap = dict(idea="idea_0_b", rival="idea_0_c", cost=1, p=80, q=20,
+                     event="mean exceeds 3", protocol="measure mean")
+        self.finish(k, dict(action="test", idea="idea_0_a", protocol="draft",
+                            reason="contrast", reflection="learn", comparisons=[
+                                dict(cheap, cost=4, p=100, q=0, protocol="expensive"),
+                                dict(cheap, p=50, q=50), cheap]))
+        k, prompt = self.claim("challenge_")
+        self.assertEqual(json.loads(prompt.splitlines()[-1])["selected_test"], cheap)
+        self.assertEqual(self.get()["selected"], "idea_0_b")
+        self.finish(k, dict(decision="approve", evidence="ok",
+                            protocol="measure mean, B 80% vs C 20% above 3"))
+        k, (_, payload) = self.claim("trial_")
+        self.assertIn("B 80% vs C 20%", payload)
+        self.finish(k, engineering.bundle(dict(request_id=self.r+"/"+k, status="ready",
+            changes="mean", checks="METRIC mean 2", limitations="small"), self.r+"/"+k))
+        k, prompt = self.claim("judge_")
+        self.assertEqual(json.loads(prompt.splitlines()[-1])["review_note"]["observation"], ["mean", 2])
+        self.finish(k, dict(decision="rejected", evidence="mean 2 contradicts uplift",
+                            next="test saturation at high load", revisit="new sample", quality="10"))
+        self.assertFalse(self.get().get("archive"))
+        self.decide("explore")
+        note = json.loads(self.claim("idea_")[1].splitlines()[-1])["assigned_failure"]
+        for phrase in ("private-first-proposal", "mean 2", "saturation"):
+            self.assertIn(phrase, note)
+
+    def test_elite_seeds_next_wave(self):
+        self.start()
+        self.ideas()
+        self.trial()
+        self.judge("supported")
+        self.decide("explore")
+        seed = json.loads(self.claim("idea_")[1].splitlines()[-1])["elite_seed"]
+        self.assertEqual(seed["trial"], "trial_1")
+        self.assertEqual(seed["metric"], ["mean", 2])
+
+    def test_archive_competition(self):
+        import landscape
+        policy = dict(portfolio={}, checks=[], report_status="ready")
+        for i, (cost, quality, verified) in enumerate([
+                ("low", 50, False), ("low", 60, False), ("low", 40, False),
+                ("high", 30, True), ("high", 99, False)]):
+            policy["portfolio"][i] = dict(mechanism=str(i), family="feedback",
+                                          prediction="rise", cost=cost)
+            landscape.learn(policy, dict(idea=i, trial=i, evidence="result",
+                            decision="supported", quality=quality, verified=verified))
+        self.assertEqual({e["idea"] for e in policy["archive"].values()}, {1, 3})
+
     def test_estimated_budget(self):
         import controls
         self.start(limit=1,spend_cents=2650,deliveries=1,waves=1)
@@ -332,7 +383,7 @@ class MissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "protocol missing"):
             missions.structured("{}",fields)
         schema=missions.director_schema()
-        self.assertEqual(set(schema["required"]),set(fields+["idea","reopen"]))
+        self.assertEqual(set(schema["required"]),set(fields+["idea","reopen","comparisons"]))
         self.assertFalse(schema["additionalProperties"])
 
     def test_director_cli_enforces_schema(self):

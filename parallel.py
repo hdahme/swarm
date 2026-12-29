@@ -286,6 +286,7 @@ def advance(m, c, r, k, text, p, event):
         dispatch_approved(m, c, r, p, event)
         reduce(m, c, r, p, event)
     elif lane:
+        p.setdefault("archive", {})
         view = scoped(p, k)
         view["_lane"] = True
         m.advance(c, r, k, text, view, event)

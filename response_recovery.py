@@ -5,11 +5,11 @@ import re
 
 FIELDS = {
     "design":"reason protocol",
-    "idea": "mechanism prediction control stop value",
-    "director": "action idea reason reflection protocol reopen",
+    "idea": "mechanism prediction control stop value family cost",
+    "director": "action idea reason reflection protocol reopen comparisons",
     "challenge": "decision evidence protocol",
     "closure": "decision evidence",
-    "judge": "decision evidence next revisit",
+    "judge": "decision evidence next revisit quality",
     "audit": "summary files",
 }
 CHOICES = {
@@ -30,6 +30,12 @@ def contract(key):
     if role not in FIELDS:
         return None
     fields = {name: {"type": "string"} for name in FIELDS[role].split()}
+    if role == "director":
+        props = {k: {"type": "string"} for k in ("idea", "rival", "event", "protocol")}
+        props.update({k: {"type": "integer"} for k in ("cost", "p", "q")})
+        fields["comparisons"] = {"type": "array", "items": {
+            "type": "object", "properties": props, "required": list(props),
+            "additionalProperties": False}}
     if role in CHOICES:
         name, values = CHOICES[role]
         fields[name]["enum"] = values.split()
@@ -65,6 +71,7 @@ def normalize(key, text):
         changed = False
         for field in schema["properties"]:
             if field in (
+                "comparisons",
                 "action",
                 "decision",
                 "idea",
