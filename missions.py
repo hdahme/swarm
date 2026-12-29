@@ -15,6 +15,36 @@ import providers
 import response_recovery as recovery
 from artifacts import parse
 
+# Cross a mechanism with the assigned perspective, independently of the data source.
+CHANGE = ("Behavior over time", "Find edits, removals, reversals or acceleration relative to an entity's own baseline. "
+          "For public lead discovery consider professional bio or link changes and attention growth. "
+          "Require dated observations. A current snapshot cannot prove a change.")
+WILDCARD = ("Unlisted mechanism", "Invent a route outside the given examples and obvious sources. "
+            "Start from a decision someone must make before the target event, then find its incidental trace.")
+LENSES = [
+    ("Selective attention", "Whose attention shifted before aggregate popularity rose? Control for exposure and manipulation."),
+    ("Coordinated changes", "Look for synchronized changes by otherwise independent actors. Test a common external shock."),
+    ("Disappearing activity", "Find a broken routine or silence. Distinguish missing coverage from real withdrawal."),
+    ("Resource shifts", "Find a costly reallocation of time, money or capacity before an announcement."),
+    ("Downstream response", "Look for workarounds or dependencies created by others before public recognition."),
+    ("Hidden populations", "Start outside the known roster. What observable trace reveals someone absent from the usual index?"),
+]
+
+
+def assign_lenses(p, wave):
+    deck = p.setdefault("lens_deck", [])
+    batch = [CHANGE, WILDCARD] if wave == 0 else []
+    while len(batch) < p["width"]:
+        if not deck:
+            deck.extend([list(x) for x in LENSES + ([CHANGE, WILDCARD] if wave else [])])
+            secrets.SystemRandom().shuffle(deck)
+        used = {x[0] for x in batch}
+        i = next(i for i, x in enumerate(deck) if x[0] not in used)
+        batch.append(deck.pop(i))
+    for i, (name, question) in enumerate(batch):
+        p.setdefault("lenses", {})[f"idea_{wave}_{'abcdefgh'[i]}"] = dict(name=name, question=question)
+
+
 IDEA = """Independently propose a falsifiable mechanism that addresses the objective.
 Check the portfolio for prior failures. Specify a different causal explanation, a prediction,
 matched control, discriminating observation, likely cost and stopping rule. Return only JSON
@@ -22,6 +52,12 @@ matched control, discriminating observation, likely cost and stopping rule. Retu
 DIRECT = """You own the objective. Reflect after this milestone. Compare the evidence with the mission,
 identify what changed, strongest dissent, remaining alternatives, value of the next experiment
 and opportunity cost. Distinguish rejecting one mechanism from exhausting a research program.
+Audit omissions in reflection. Compare proposed mechanisms against assigned lenses and name a promising
+missing class. Distinguish an unfamiliar source from a genuinely different prediction. Explain whether
+a cheap familiar source used unconventionally could win. For lead discovery rank by expected new verified
+leads per total cost, timeliness and independent coverage. Compare cold discovery with watching known cases.
+State why the best unconventional alternative wins or loses. If a frame fails, revisit missing mechanisms
+within the existing budget and scope. An assigned lens alone is not evidence it was tested.
 Compare all completed lanes, account for multiple testing, shared evidence and correlation. Allocate the next wave to the strongest remaining mechanism and consider combinations only with a new falsifier. Select one action: test a portfolio ID, explore a materially different wave, success, exhausted,
 invalid or blocked. Respect scope and explicit stopping rules. Never tune to rescue a failure.
 Success needs independently checked evidence and an accepting review. Do not treat a pass
@@ -32,7 +68,8 @@ Return only JSON {"action":"test","idea":"idea_0_a","reason":"decision and trade
 "reflection":"what was learned and what to change","protocol":"next test or executive conclusion",
 "reopen":"empty string unless revisiting"}. For test supply the selected portfolio ID. For success cite the exact most recent verified idea ID. Use an empty idea only for other actions. If verification is unavailable, report limitations and exhaust useful work before stopping."""
 CHALLENGE = """Independently red-team the selected protocol. Check assumptions, leakage, matched
-controls, safety, duplication and falsifiers. Give a concrete failure example. Return only JSON
+controls, safety, duplication and falsifiers. Check whether selection favors easily indexed cases,
+whether a snapshot is mistaken for a transition or engagement for growth, and whether validation costs erase the claimed advantage. Give a concrete failure example. Return only JSON
 {"decision":"approve or revise","evidence":"specific reasons","protocol":"corrected executable brief including scope, tests and stopping conditions"}.
 Approve only when safe, clearly scoped and scientifically sound. Revise returns to the director."""
 JUDGE = """Review actual evidence. Recompute a number, trace a counterexample and check the frozen
@@ -203,9 +240,11 @@ def survey(c, r, p, event):
     p.update(status="surveying", reason="Map independent directions before proposing tests",
              width=p["breadth"], landscape={}, pairings={})
     p["survey_roles"] = draw_angles(p)
+    assign_lenses(p, 0)
     for i, angle in enumerate(p["survey_roles"]):
+        question = p["lenses"][f"idea_0_{chr(97+i)}"]["question"]
         add(c, r, f"survey_{i}", "Survey · " + angle[:50],
-            p["researchers"][i % len(p["researchers"])], [], SURVEY + angle, event)
+            p["researchers"][i % len(p["researchers"])], [], SURVEY + angle + ". Within scope, consider this question. " + question, event)
 
 
 def explore(c, r, p, after, event):
@@ -215,6 +254,8 @@ def explore(c, r, p, after, event):
     # Leave capacity for synthesis. A wave may shrink as the call budget runs down.
     p["width"] = min(p["breadth"], max(2, controls.remaining(cfg) - 1))
     p["status"] = "exploring"
+    if wave or not p.get("lenses"):
+        assign_lenses(p, wave)
     roles = [
         "first principles",
         "rival explanation",
@@ -227,10 +268,13 @@ def explore(c, r, p, after, event):
     ]
     if p.get("landscape"):
         keys = sorted(p["landscape"])
-        secrets.SystemRandom().shuffle(keys)
+        # Preserve each original frontier in wave zero while randomizing its analogy.
+        if wave:
+            secrets.SystemRandom().shuffle(keys)
+        offset = 1 + secrets.randbelow(len(keys) - 1)
         roles = []
         for i, key in enumerate(keys[:p["width"]]):
-            other = keys[(i + 1) % len(keys)]
+            other = keys[(i + offset) % len(keys)]
             p["pairings"][f"idea_{wave}_{'abcdefgh'[i]}"] = [key, other]
             roles.append("Cross · " + p["survey_roles"][int(key.split("_")[1])])
     elif p.get("angles"):
@@ -283,7 +327,7 @@ def start(c, d, repo, event):
         raise ValueError("Use up to 40 research angles of 1–240 characters each")
     angles = list({x.strip().casefold(): x.strip() for x in custom}.values())
     landscape = d.get("landscape") is True
-    if landscape and d["limit"] < 2 * breadth + 1:
+    if landscape and d.get("spend_cents") is None and d["limit"] < 2 * breadth + 1:
         raise ValueError("Allow a survey and proposal per researcher plus one director call")
     if not angles and (landscape or d.get("contrast") is True):
         angles = ANGLES.copy()
@@ -433,6 +477,16 @@ def prompt(c, r, p, n):
         n = dict(n, task=IDEA + " Combine the assigned frontier with the independent analogy "
                  "in research_seed. State what transfers and where it breaks in value. "
                  "If the analogy fails, keep the frontier and explain why. Stay in scope.")
+    lenses = p.get("lenses", {})
+    if n["id"] in lenses:
+        lens = lenses[n["id"]]
+        context["assigned_lens"] = lens
+        n = dict(n, task=n["task"] + " Apply this lens within the assigned scope: " + lens["question"] +
+                 " Put the actor, observable trace, and timing in prediction. In value, estimate the cheapest "
+                 "permitted way to find a new actionable case, including access, base rate and review costs. "
+                 "If incompatible with the objective or a supplied constraint, explain why and adapt within scope.")
+    if n["id"].startswith("director_") and lenses:
+        context["assigned_lenses"] = lenses
     if n["id"].startswith("director_") and p.get("landscape"):
         context["landscape"] = p["landscape"]
         context["pairings"] = p["pairings"]

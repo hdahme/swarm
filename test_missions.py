@@ -31,12 +31,37 @@ class MissionTests(unittest.TestCase):
         self.r = app.api(dict(args, **opts))
         return self.r
 
+    def test_behavior_and_wildcard_without_extra_calls(self):
+        self.start(breadth=2,limit=3)
+        self.assertEqual(len(app.state(self.r)["tasks"]), 2)
+        for question in ("dated observations", "outside the given examples"):
+            key, prompt = self.claim("idea_")
+            self.assertIn(question, prompt)
+            self.assertIn(self.get()["lenses"][key]["question"], prompt)
+            self.finish(key, dict(mechanism=key, prediction="event", control="baseline",
+                                  stop="no difference", value="cheap"))
+        _, prompt = self.claim("director_")
+        self.assertIn("assigned_lenses", prompt)
+        self.assertIn("Audit omissions", prompt)
+        self.assertIn("verified", prompt)
+
+    def test_lens_rotation_and_persistence(self):
+        for width in range(2,9):
+            p = dict(width=width)
+            for wave in range(5):
+                missions.assign_lenses(p,wave)
+                names = [v["name"] for k,v in p["lenses"].items() if k.startswith(f"idea_{wave}_")]
+                self.assertEqual(len(set(names)), width)
+                p = json.loads(json.dumps(p))
+            self.assertEqual(len({v["name"] for v in p["lenses"].values()}),8)
+
     def test_landscape(self):
         with self.assertRaises(ValueError):
             self.start(landscape=True, limit=6)
         self.start(landscape=True)
         for i in range(3):
             key, prompt = self.claim("survey_")
+            self.assertIn(self.get()["lenses"][f"idea_0_{chr(97+i)}"]["question"], prompt)
             self.assertNotIn("private-map", prompt)
             self.assertEqual(self.get()["waves"], 0)
             self.finish(key, dict(frontier="private-map-"+key, analogy="analogy-"+key,
@@ -50,6 +75,7 @@ class MissionTests(unittest.TestCase):
             key, prompt = self.claim("idea_")
             a, b = p["pairings"][key]
             self.assertNotEqual(a, b)
+            self.assertIn(p["lenses"][key]["question"], prompt)
             self.assertIn("private-map-"+a, prompt)
             self.assertIn("analogy-"+b, prompt)
             self.assertNotIn("private-map-"+b, prompt)
