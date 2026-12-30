@@ -4,7 +4,7 @@ import json
 
 
 def select(portfolio, tests):
-    """Rank shared binary observations by expected pairwise separation per cost."""
+    """Choose the cheapest falsifier, breaking ties by pairwise separation."""
     if not isinstance(tests, list) or len(tests) > 8:
         raise ValueError("Supply up to eight comparisons")
     best = None
@@ -24,15 +24,34 @@ def select(portfolio, tests):
         ):
             raise ValueError("Invalid comparison, use two distinct untested proposals")
         gap = abs(left - right)
-        rank = (gap / cost, -cost)
+        purpose = test.get("purpose")
+        if purpose not in ("falsify", "support", "reviewer"):
+            raise ValueError("Classify each comparison as falsify, support or reviewer")
+        if purpose != "falsify":
+            continue
+        rank = (-cost, gap)
         if gap and (best is None or rank > best[0]):
             best = rank, test
     if best:
         return best[1]
+    if tests:
+        raise ValueError("Supply a discriminating falsifier or explore another question")
+
+
+def retire(policy, idea):
+    """A reopened elite can lose its place after a later review."""
+    archive = policy.get("archive", {})
+    for cell, elite in list(archive.items()):
+        if elite["idea"] == idea:
+            del archive[cell]
+    policy["portfolio"][idea].pop("revision", None)
 
 
 def learn(policy, record):
     item = policy["portfolio"][record["idea"]]
+    if record["decision"] in ("kill", "narrower"):
+        retire(policy, record["idea"])
+        return
     if record["decision"] != "supported":
         label = "Contradicted prediction" if record["decision"] == "rejected" else "Unresolved prediction"
         note = (f'{label} — {item["prediction"][:240]}\n'

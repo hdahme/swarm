@@ -13,6 +13,20 @@ class Parallel(test_missions.unittest.TestCase):
     get = test_missions.MissionTests.get
     finish = test_missions.MissionTests.finish
 
+    def test_dropped_lanes_join_without_dispatch(self):
+        self.start(lanes=2, breadth=2, inspect=["research/latest.csv"])
+        self.ideas(2)
+        self.decide("test")
+        lead = self.claim("challenge_")[0]
+        self.finish(self.claim("design_")[0], dict(reason="contrast", protocol="test"))
+        other = self.claim("challenge_")[0]
+        for key, decision in [(lead, "kill"), (other, "narrower")]:
+            self.finish(key, dict(decision=decision, evidence="no novelty", protocol="drop"))
+        p = self.get()
+        self.assertEqual({v["state"] for v in p["portfolio"].values()}, {"kill", "narrower"})
+        self.assertEqual(p["iteration"], 0)
+        self.claim("director_")
+
     def test_revisions_stay_parallel(self):
         self.start(lanes=3, inspect=["research/latest.csv"])
         self.ideas()

@@ -8,16 +8,16 @@ FIELDS = {
     "design":"reason protocol",
     "idea": "mechanism prediction control stop value family cost",
     "director": "action idea reason reflection protocol reopen comparisons",
-    "challenge": "decision evidence protocol",
+    "challenge": "decision evidence protocol headline prior contribution resolution",
     "closure": "decision evidence",
-    "judge": "decision evidence next revisit quality",
+    "judge": "decision evidence next revisit quality headline prior contribution resolution",
     "audit": "summary files",
 }
 CHOICES = {
     "director": ("action", "explore test success exhausted invalid blocked"),
-    "challenge": ("decision", "approve revise"),
+    "challenge": ("decision", "approve revise kill narrower"),
     "closure": ("decision", "accept continue"),
-    "judge": ("decision", "supported rejected inconclusive defect"),
+    "judge": ("decision", "supported rejected inconclusive defect kill narrower"),
 }
 
 
@@ -33,10 +33,13 @@ def contract(key):
     fields = {name: {"type": "string"} for name in FIELDS[role].split()}
     if role == "director":
         props = {k: {"type": "string"} for k in ("idea", "rival", "event", "protocol")}
+        props["purpose"] = {"type": "string", "enum": ["falsify", "support", "reviewer"]}
         props.update({k: {"type": "integer"} for k in ("cost", "p", "q")})
         fields["comparisons"] = {"type": "array", "items": {
             "type": "object", "properties": props, "required": list(props),
             "additionalProperties": False}}
+    if "resolution" in fields:
+        fields["resolution"]["enum"] = ["experiment", "deletion", "none"]
     if role in CHOICES:
         name, values = CHOICES[role]
         fields[name]["enum"] = values.split()

@@ -141,6 +141,9 @@ class MissionTests(unittest.TestCase):
         return k, payload
 
     def finish(self, key, result):
+        if key.startswith(("challenge_", "judge_")) and isinstance(result, dict):
+            result = {"resolution": "experiment", "headline": "uplift", "prior": "baseline study",
+                      "contribution": "unexpected uplift", **result}
         with app.db() as c:
             app.publish_staged(
                 c,
@@ -215,11 +218,68 @@ class MissionTests(unittest.TestCase):
             ),
         )
 
+    def test_kill_blocks_dispatch_and_reopening(self):
+        self.start()
+        self.ideas()
+        self.decide("test")
+        self.finish(self.claim("challenge_")[0], dict(
+            decision="kill", evidence="textbook", protocol="drop"))
+        p = self.get()
+        self.assertEqual(p["iteration"], 0)
+        self.assertEqual(p["portfolio"]["idea_0_a"]["state"], "kill")
+        key, _ = self.claim("director_")
+        with app.db() as c, self.assertRaisesRegex(ValueError, "live portfolio"):
+            missions.advance(c, self.r, key, json.dumps(dict(
+                action="test", idea="idea_0_a", reason="retry", reflection="retry",
+                reopen="new sample", protocol="repeat")), p, app.event)
+
+    def test_narrowing_after_revision_drops_result(self):
+        self.start()
+        self.ideas()
+        self.decide("test")
+        self.finish(self.claim("challenge_")[0], dict(
+            decision="revise", evidence="selection bias", protocol="randomize"))
+        self.decide("test")
+        key, prompt = self.claim("challenge_")
+        context = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(context["previous_review"]["protocol"], "randomize")
+        self.assertEqual(context["first_headline"], "private-first-proposalidea_0_")
+        with self.assertRaisesRegex(ValueError, "new experiment"):
+            missions.assess(json.dumps(dict(
+                decision="approve", headline="uplift", prior="baseline",
+                contribution="uplift", resolution="none", evidence="added caveat",
+                protocol="same test")), self.get()["portfolio"]["idea_0_a"], design=True)
+        self.finish(key, dict(decision="narrower", headline="selected cases only",
+                              evidence="lost scope", protocol="drop"))
+        self.assertEqual(self.get()["portfolio"]["idea_0_a"]["state"], "narrower")
+        self.assertEqual(self.get()["iteration"], 0)
+
+    def test_mid_evidence_never_seeds_archive_or_revision(self):
+        self.start()
+        self.ideas()
+        self.trial()
+        self.judge("kill")
+        p = self.get()
+        self.assertFalse(p.get("archive"))
+        self.assertFalse(p["verified"])
+        self.assertNotIn("revision", p["journal"][-1]["finding"])
+
+    def test_falsifier_order(self):
+        board = {i: {"state": "proposed"} for i in "ab"}
+        cheap = dict(idea="a", rival="b", purpose="falsify", cost=2,
+                     p=52, q=50, event="uplift", protocol="check")
+        support = dict(cheap, purpose="support", cost=1, p=100)
+        reviewer = dict(support, purpose="reviewer")
+        tests = [support, reviewer, dict(cheap, cost=3, p=100), dict(cheap, p=51), cheap]
+        self.assertEqual(missions.landscape.select(board, tests), cheap)
+        with self.assertRaisesRegex(ValueError, "falsifier"):
+            missions.landscape.select(board, [support, reviewer])
+
     def test_comparison_to_revision(self):
         self.start()
         self.ideas()
         k, _ = self.claim("director_")
-        cheap = dict(idea="idea_0_b", rival="idea_0_c", cost=1, p=80, q=20,
+        cheap = dict(purpose="falsify", idea="idea_0_b", rival="idea_0_c", cost=1, p=80, q=20,
                      event="mean exceeds 3", protocol="measure mean")
         self.finish(k, dict(action="test", idea="idea_0_a", protocol="draft",
                             reason="contrast", reflection="learn", comparisons=[

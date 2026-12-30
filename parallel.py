@@ -273,16 +273,12 @@ def advance(m, c, r, k, text, p, event):
             event,
         )
     elif k.startswith("challenge_"):
-        d = m.structured(text, ["decision", "evidence", "protocol"])
-        if d["decision"] not in ("approve", "revise"):
-            raise ValueError("Invalid challenge")
-        next(j for j in p["journal"] if j["task"] == lane["parent"])["challenge"] = d[
-            "evidence"
-        ]
-        lane.update(status="approved", brief=d["protocol"])
-        if d["decision"] == "revise":
+        entry = next(j for j in p["journal"] if j["task"] == lane["parent"])
+        brief = m.challenge(p, lane["selected"], k, text, entry)
+        if brief is None:
             lane.update(status="finished", end=k)
-            p["portfolio"][lane["selected"]].update(state="revise", revision_task=k)
+        else:
+            lane.update(status="approved", brief=brief)
         dispatch_approved(m, c, r, p, event)
         reduce(m, c, r, p, event)
     elif lane:
