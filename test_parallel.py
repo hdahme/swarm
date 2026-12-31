@@ -40,12 +40,15 @@ class Parallel(test_missions.unittest.TestCase):
                 k,
                 dict(decision="revise", evidence="critique " + k, protocol="fix " + k),
             )
-        self.decide("test", "idea_0_b")
+        self.decide("test", "idea_0_b", responses=[
+            dict(id="challenge_1_1.1", action="experiment", detail="randomize")])
         self.claim("challenge_")
         for tag in ["1", "1_2"]:
             key, prompt = self.claim("design_")
             self.assertIn("Revise only", prompt)
             self.assertIn("fix challenge_" + tag, prompt)
+            pending = json.loads(prompt.splitlines()[-1])["pending_objections"]
+            self.assertEqual(list(pending), [f"challenge_{tag}.1"])
         self.assertEqual(len(self.get()["batch"]), 3)
         self.assertEqual(self.get()["iteration"], 0)
         self.assertIsNone(app.claim())

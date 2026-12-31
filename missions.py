@@ -2,6 +2,7 @@
 
 import math
 import parallel
+import objections
 import landscape
 import sys
 import json
@@ -225,7 +226,7 @@ def add(c, r, key, role, worker, after, task, event):
 def route(c, r, node, event):
     """Balance dispatches under the claim transaction. Preserve review separation."""
     key = node["id"]
-    if not key.startswith(("idea_", "design_", "adversary_")):
+    if not key.startswith(("idea_", "adversary_")):
         return
     p = policy(c, r)
     if not p or not p.get("balanced"):
@@ -411,8 +412,8 @@ def start(c, d, repo, event):
         repo=repo,
         target=d["target"],
         audit_target=d.get("audit_target") or None,
-        author=providers.DESIGNER,
-        worker=providers.CRITIC,
+        author=providers.CRITIC,
+        worker=providers.DESIGNER,
         criteria=criteria,
         rounds=d["deliveries"],
         iteration=0,
@@ -552,8 +553,11 @@ def prompt(c, r, p, n):
                      if "revision" in j.get("finding", {})]
             if slot < len(notes):
                 context["assigned_failure"] = notes[slot]
+    if n["id"].startswith("design_"):
+        context["pending_objections"] = objections.pending(p["portfolio"][p["selected"]])
     if n["id"].startswith(("challenge_", "judge_")):
         item = p["portfolio"][p["selected"]]
+        context["pending_objections"] = objections.pending(item)
         context["first_headline"] = item["prediction"]
         context["previous_review"] = item.get("review")
     if n["id"].startswith("challenge_"):
@@ -642,7 +646,8 @@ def prompt(c, r, p, n):
         + (STEERING if n["id"].startswith(("idea_", "design_", "director_", "challenge_", "judge_", "closure_", "adversary_")) else "")
         + recovery.repair_prompt(c,r,n["id"])
         + (DIRECT if n["id"].startswith("director_") else n["task"])
-        + (REVIEW if n["id"].startswith(("challenge_", "judge_")) else "")
+        + (objections.AUTHOR if n["id"].startswith(("director_", "design_")) else "")
+        + (REVIEW + objections.REVIEW if n["id"].startswith(("challenge_", "judge_")) else "")
         + (" Compare proposal overlap by data source and causal pathway. Prefer independent "
            "tests at comparable cost and quality. Explain repeated choices."
            if p.get("angles") and n["id"].startswith("director_") else "")
@@ -712,6 +717,7 @@ def assess(text, item, *, design):
 def challenge(p, idea, k, text, entry):
     item = p["portfolio"][idea]
     result = assess(text, item, design=True)
+    objections.review(item, json.loads(text), k, p["worker"])
     entry["challenge"] = result["evidence"]
     entry["design_review"] = result
     decision = result["decision"]
@@ -811,6 +817,7 @@ def advance(c, r, k, text, p, event):
                 not isinstance(reopen, str) or not reopen.strip()
             ):
                 raise ValueError("Reopening requires new evidence or a defect")
+            objections.respond(item, raw, k)
             decision["reopen"] = str(reopen)[:1000]
             item["state"] = "in review"
             p.update(
@@ -843,7 +850,8 @@ def advance(c, r, k, text, p, event):
                 p["worker"],
                 "Evaluate this proposed conclusion against the entire goal, untested alternatives, "
                 "verification strength and remaining resources. Reject premature exhaustion or exaggerated "
-                'claims. Never force a positive finding. Return only JSON {"decision":"accept or continue",'
+                "claims. List each reason for vetoing success in objections (array of strings, otherwise []). "
+                'Never force a positive finding. Return only JSON {"decision":"accept or continue",'
                 '"evidence":"precise justification or highest value remaining question"}.',
             )
     elif k.startswith("closure_"):
@@ -852,8 +860,17 @@ def advance(c, r, k, text, p, event):
             raise ValueError("Expected accept or continue")
         last = p["journal"][-1]
         last["challenge"] = result["evidence"]
+        issues = json.loads(text).get("objections", [])
         if result["decision"] == "accept":
+            if issues:
+                raise ValueError("Outstanding objections block closure")
             return stop(c, r, p, last["action"], last["reason"], event)
+        if last["action"] == "success":
+            item = p["portfolio"][last["idea"]]
+            objections.review(item, dict(decision="revise", objections=issues), k, p["worker"])
+            landscape.retire(p, last["idea"])
+            item.update(state="revise", revision_task=k)
+            p["verified"] = False
         p["reason"] = result["evidence"]
         direct(c, r, p, [k], event)
     elif k.startswith("challenge_"):
@@ -942,6 +959,7 @@ def advance(c, r, k, text, p, event):
     elif k.startswith("judge_"):
         item = p["portfolio"][p["selected"]]
         x = assess(text, item, design=False)
+        objections.review(item, json.loads(text), k, p["worker"])
         item.update(
             state=x["decision"], finding=x["evidence"][:1000], next=x["next"][:800]
         )

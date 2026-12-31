@@ -38,6 +38,16 @@ def contract(key):
         fields["comparisons"] = {"type": "array", "items": {
             "type": "object", "properties": props, "required": list(props),
             "additionalProperties": False}}
+    if role in ("challenge", "judge", "closure"):
+        fields["objections"] = {"type": "array", "items": {"type": "string"}}
+    if role in ("director", "design", "challenge", "judge"):
+        author = role in ("director", "design")
+        props = {"id": {"type": "string"}, "detail" if author else "evidence": {"type": "string"}}
+        props["action" if author else "verdict"] = {
+            "type": "string", "enum": ["experiment", "deletion"] if author else ["accept", "reject"]}
+        fields["responses" if author else "signoffs"] = {"type": "array", "items": {
+            "type": "object", "properties": props, "required": list(props),
+            "additionalProperties": False}}
     if "resolution" in fields:
         fields["resolution"]["enum"] = ["experiment", "deletion", "none"]
     if role in CHOICES:
@@ -75,7 +85,7 @@ def normalize(key, text):
         changed = False
         for field in schema["properties"]:
             if field in (
-                "comparisons",
+                "comparisons", "responses", "objections", "signoffs",
                 "action",
                 "decision",
                 "idea",

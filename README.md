@@ -41,6 +41,21 @@ flowchart TB
 
 *Example with three experiment lanes and optional metric verification. A and C can start while B is being revised. The director waits for the wave to finish before choosing the next move.*
 
+### Blocking research reviews
+
+In new missions Claude Opus directs the research and writes revised designs.
+Astra reviews each protocol and checks the results. Existing missions retain
+their configured models. Reviewer continuity uses the pinned model and the
+saved review history across calls, without requiring a persistent CLI session.
+
+Each blocking objection gets an ID in the hypothesis portfolio. The author
+must answer every open ID with a specific experiment or claim deletion.
+Astra can reject individual answers. Approving a test permits execution and
+keeps its objection open until Astra checks the outcome. A verified deletion
+closes its objection at design review. A dropped idea retains its history and
+cannot reenter testing. Independent lanes can continue while a revision waits.
+
+
 ### What happens at the handoff
 
 | Who | Responsibility | Evidence you can inspect |

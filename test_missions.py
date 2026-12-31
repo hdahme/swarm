@@ -142,6 +142,8 @@ class MissionTests(unittest.TestCase):
 
     def finish(self, key, result):
         if key.startswith(("challenge_", "judge_")) and isinstance(result, dict):
+            if result["decision"] in ("revise", "rejected", "defect", "inconclusive"):
+                result = {"objections": [result["evidence"]], **result}
             result = {"resolution": "experiment", "headline": "uplift", "prior": "baseline study",
                       "contribution": "unexpected uplift", **result}
         with app.db() as c:
@@ -172,12 +174,12 @@ class MissionTests(unittest.TestCase):
                 ),
             )
 
-    def decide(self, action, idea="idea_0_a"):
+    def decide(self, action, idea="idea_0_a", responses=None):
         key, _ = self.claim("director_")
         self.finish(
             key,
             dict(
-                action=action,
+                action=action, responses=responses or [],
                 idea=idea,
                 reason="better evidence",
                 reflection="reviewed risk",
@@ -239,7 +241,7 @@ class MissionTests(unittest.TestCase):
         self.decide("test")
         self.finish(self.claim("challenge_")[0], dict(
             decision="revise", evidence="selection bias", protocol="randomize"))
-        self.decide("test")
+        self.decide("test", responses=[dict(id="challenge_1.1", action="experiment", detail="randomize")])
         key, prompt = self.claim("challenge_")
         context = json.loads(prompt.splitlines()[-1])
         self.assertEqual(context["previous_review"]["protocol"], "randomize")
@@ -263,6 +265,51 @@ class MissionTests(unittest.TestCase):
         self.assertFalse(p.get("archive"))
         self.assertFalse(p["verified"])
         self.assertNotIn("revision", p["journal"][-1]["finding"])
+
+    def test_objection_lifecycle(self):
+        self.start()
+        self.ideas()
+        self.decide("test")
+        key, _ = self.claim("challenge_")
+        self.finish(key, dict(decision="revise", evidence="two problems", protocol="repair",
+                              objections=["missing control", "unsupported generalization"]))
+        app.init()
+        p = self.get()
+        self.assertEqual(p["author"], app.providers.CRITIC)
+        self.assertEqual(p["worker"], app.providers.DESIGNER)
+        item = p["portfolio"]["idea_0_a"]
+        answers = [dict(id=key+".1", action="experiment", detail="shuffle labels"),
+                   dict(id=key+".2", action="deletion", detail="remove generalization")]
+        for bad in [[], answers[:1], answers[:1]*2, [answers[0], dict(answers[1], action="caveat")]]:
+            with self.assertRaises(ValueError):
+                missions.objections.respond(item, dict(responses=bad), "director_2")
+        self.decide("test", responses=answers)
+        challenge, prompt = self.claim("challenge_")
+        active = json.loads(prompt.splitlines()[-1])["pending_objections"]
+        self.assertEqual(active[key+".1"]["response"]["detail"], "shuffle labels")
+        checks = [dict(id=key+".1", verdict="accept", evidence="shuffle specified"),
+                  dict(id=key+".2", verdict="accept", evidence="generalization removed")]
+        approval = dict(decision="approve", protocol="shuffle labels", evidence="checked",
+                        signoffs=checks)
+        with self.assertRaisesRegex(ValueError, "Original reviewer"):
+            missions.objections.review(item, approval, challenge, p["author"])
+        for bad in [[], checks[:1], [checks[0], dict(checks[1], verdict="reject")]]:
+            with self.assertRaises(ValueError):
+                missions.objections.review(item, dict(approval, signoffs=bad), challenge, p["worker"])
+        self.finish(challenge, approval)
+        ledger = self.get()["portfolio"]["idea_0_a"]["objections"]
+        self.assertEqual(ledger[key+".1"]["status"], "testing")
+        self.assertEqual(ledger[key+".2"]["status"], "closed")
+        trial, _ = self.claim("trial_")
+        self.finish(trial, engineering.bundle(dict(request_id=self.r+"/"+trial, status="ready",
+            changes="shuffle", checks="METRIC shuffled 0", limitations="small"), self.r+"/"+trial))
+        judge, prompt = self.claim("judge_")
+        self.assertEqual(list(json.loads(prompt.splitlines()[-1])["pending_objections"]), [key+".1"])
+        self.finish(judge, dict(decision="supported", evidence="control zero", next="stop",
+                                revisit="new data", signoffs=[dict(checks[0], evidence="shuffled 0")]))
+        row = self.get()["portfolio"]["idea_0_a"]["objections"][key+".1"]
+        self.assertEqual(row["closed_by"], judge)
+        self.assertEqual([entry["task"] for entry in row["history"]], ["director_2", challenge, judge])
 
     def test_falsifier_order(self):
         board = {i: {"state": "proposed"} for i in "ab"}
@@ -543,7 +590,7 @@ class MissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "protocol missing"):
             missions.structured("{}",fields)
         schema=missions.director_schema()
-        self.assertEqual(set(schema["required"]),set(fields+["idea","reopen","comparisons"]))
+        self.assertEqual(set(schema["required"]),set(fields+["idea","reopen","comparisons","responses"]))
         self.assertFalse(schema["additionalProperties"])
 
     def test_director_cli_enforces_schema(self):
@@ -627,9 +674,9 @@ class MissionTests(unittest.TestCase):
                 n=dict(id=k,worker="pinned")
                 missions.route(c,self.r,n,app.event)
                 self.assertEqual(n["worker"],"pinned")
-            n=dict(id="design_2_1",worker=app.providers.DESIGNER)
+            n=dict(id="design_2_1",worker=app.providers.CRITIC)
             missions.route(c,self.r,n,app.event)
-            self.assertNotEqual(n["worker"],app.providers.CRITIC)
+            self.assertEqual(n["worker"],app.providers.CRITIC)
         self.assertEqual(sum(x["calls"] for x in app.state(self.r)["activity"]["providers"].values()),8)
 
     def test_provider_isolation(self):

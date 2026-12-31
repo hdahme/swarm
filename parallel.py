@@ -3,6 +3,7 @@
 import json
 from pathlib import PurePosixPath
 import controls
+import objections
 import engineering
 
 
@@ -248,6 +249,7 @@ def advance(m, c, r, k, text, p, event):
         reduce(m, c, r, p, event)
     elif k.startswith("design_"):
         d = m.structured(text, ["protocol", "reason"])
+        objections.respond(p["portfolio"][lane["selected"]], json.loads(text), k)
         lane.update(
             protocol=d["protocol"],
             challenge="challenge_" + lane["tag"],
